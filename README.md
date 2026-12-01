@@ -11,6 +11,7 @@ Patch-based fork of [temporalio/sdk-java](https://github.com/temporalio/sdk-java
 | 0003 | Change groupId to `com.pkware.temporal` |
 | 0004 | Add Wire protobuf support |
 | 0005 | Add native OpenTelemetry instrumentation (`temporal-opentelemetry` module) |
+| 0006 | Ship `temporal-kotlin` with only the method-reference disassembly service (no Jackson), so `Async.function` on Kotlin method references works |
 
 ## Serialization: Micronaut Serde
 

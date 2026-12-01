@@ -1,0 +1,3362 @@
+From 957722bf26a99a02c4f0fc44cb0cc19a9d4e72a2 Mon Sep 17 00:00:00 2001
+From: Marius Volkhart <marius.volkhart@pkware.com>
+Date: Mon, 30 Nov 2026 20:39:47 -0500
+Subject: [PATCH] Ship temporal-kotlin with only the method-reference
+ disassembly service
+
+Async.function on a Kotlin method reference that has to box a primitive
+argument (for example Async.function(child::run, true) on a
+run(awaitRelease: Boolean) child stub) fails the workflow task with
+"Kotlin method reference is used with async" because the SDK needs
+KotlinMethodReferenceDisassemblyService to unwrap the static adapter
+Kotlin generates for it. The task is retried forever, so the workflow
+hangs (issue #81). The service lives in temporal-kotlin, which patch
+0001 dropped wholesale because its KotlinObjectMapperFactory depends on
+Jackson.
+
+Bring the module back, trimmed to what does not need Jackson:
+- include 'temporal-kotlin' in settings.gradle again; it publishes as
+  com.pkware.temporal:temporal-kotlin through the existing versioning
+  and publishing config
+- main sources are only KotlinMethodReferenceDisassemblyService and its
+  META-INF/services entry; the extension DSL files,
+  KotlinObjectMapperFactory, DataConverterExt and the metadata helpers
+  are deleted, along with their tests
+- drop the Jackson BOM/modules and kotlin-reflect dependencies; keep
+  temporal-sdk as compileOnly
+- keep the async, TemporalOperation and heartbeat tests; the ones that
+  built a Jackson data converter now use the default converter, and the
+  Nexus tests use NexusServiceOptions/NexusOperationOptions builders
+  because the DSL helpers are gone
+- add KotlinAsyncPrimitiveArgumentChildWorkflowTest, which fails with the
+  IllegalStateException when the services entry is removed
+
+Compile temporal-kotlin with Kotlin 2.4.20 unconditionally (previously
+only with -PedgeDepsTest) at jvmTarget 25 with no languageVersion pin,
+and drop -Xopt-in. The consumer compiles with Kotlin 2.4, and the static
+adapter the service has to unwrap is the Kotlin 2.4 form; at the old
+2.2.21 plugin version the 1.8 jvmTarget conflicts with JDK 25 and
+languageVersion 1.5 is rejected outright.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ settings.gradle                               |  11 +-
+ temporal-kotlin/build.gradle                  |  18 +--
+ .../activity/ActivityExecutionContextExt.kt   |  17 ---
+ .../temporal/activity/ActivityOptionsExt.kt   |  35 -----
+ .../activity/LocalActivityOptionsExt.kt       |  35 -----
+ .../io/temporal/client/WorkflowClientExt.kt   | 112 ---------------
+ .../client/WorkflowClientOptionsExt.kt        |  24 ----
+ .../io/temporal/client/WorkflowOptionsExt.kt  |  33 -----
+ .../io/temporal/client/WorkflowStubExt.kt     |  25 ----
+ .../io/temporal/common/RetryOptionsExt.kt     |  22 ---
+ .../common/converter/DataConverterExt.kt      |  45 ------
+ .../converter/KotlinObjectMapperFactory.kt    |  20 ---
+ .../common/metadata/ActivityMetadata.kt       |  21 ---
+ .../common/metadata/WorkflowMetadata.kt       |  63 ---------
+ .../kotlin/io/temporal/kotlin/TemporalDsl.kt  |  11 --
+ .../serviceclient/RpcRetryOptionsExt.kt       |  22 ---
+ .../serviceclient/WorkflowServiceStubsExt.kt  |  94 -------------
+ .../WorkflowServiceStubsOptionsExt.kt         |  22 ---
+ .../kotlin/io/temporal/worker/WorkerExt.kt    | 121 ----------------
+ .../io/temporal/worker/WorkerFactoryExt.kt    |  36 -----
+ .../worker/WorkerFactoryOptionsExt.kt         |  22 ---
+ .../io/temporal/worker/WorkerOptionsExt.kt    |  22 ---
+ .../WorkflowImplementationOptionsExt.kt       |  94 -------------
+ .../io/temporal/workflow/ActivityStubExt.kt   |  34 -----
+ .../workflow/ChildWorkflowOptionsExt.kt       |  33 -----
+ .../temporal/workflow/ChildWorkflowStubExt.kt |  21 ---
+ .../workflow/ContinueAsNewOptionsExt.kt       |  22 ---
+ .../workflow/NexusOperationOptionsExt.kt      |  22 ---
+ .../workflow/NexusServiceOptionsExt.kt        |  22 ---
+ .../kotlin/io/temporal/workflow/SagaExt.kt    |  33 -----
+ .../ActivityExecutionContextExtTest.kt        |  88 ------------
+ .../activity/ActivityOptionsExtTest.kt        |  93 -------------
+ .../activity/LocalActivityOptionsExtTest.kt   |  70 ----------
+ .../temporal/client/WorkflowClientExtTest.kt  |  80 -----------
+ .../client/WorkflowClientOptionsExtTest.kt    |  44 ------
+ .../temporal/client/WorkflowOptionsExtTest.kt |  94 -------------
+ .../io/temporal/client/WorkflowStubExtTest.kt |  57 --------
+ .../io/temporal/common/RetryOptionsExtTest.kt |  54 --------
+ .../common/converter/DataConverterExtTest.kt  |  46 -------
+ .../common/metadata/ActivityNameTest.kt       |  56 --------
+ .../common/metadata/WorkflowMethodNameTest.kt |  85 ------------
+ .../common/metadata/WorkflowNameTest.kt       |  41 ------
+ .../nexus/NexusOperationOptionsExtTest.kt     |  23 ----
+ .../nexus/NexusServiceOptionsExtTest.kt       |  48 -------
+ .../serviceclient/RpcRetryOptionsExtTest.kt   |  51 -------
+ .../worker/WorkerFactoryOptionsExtTest.kt     |  33 -----
+ .../temporal/worker/WorkerOptionsExtTest.kt   |  41 ------
+ .../WorkflowImplementationOptionsExtTest.kt   |  49 -------
+ .../workflow/ChildWorkflowOptionsExtTest.kt   |  74 ----------
+ .../workflow/ContinueAsNewOptionsExtTest.kt   |  34 -----
+ .../workflow/KotlinActivityStubExtTest.kt     |  99 -------------
+ .../workflow/KotlinAsyncChildWorkflowTest.kt  |   9 --
+ .../KotlinAsyncCompanionFunctionTest.kt       |   9 --
+ .../workflow/KotlinAsyncLambdaTest.kt         |   9 --
+ .../temporal/workflow/KotlinAsyncNexusTest.kt |  21 +--
+ ...AsyncPrimitiveArgumentChildWorkflowTest.kt | 130 ++++++++++++++++++
+ .../KotlinChildWorkflowStubExtTest.kt         |  84 -----------
+ .../workflow/KotlinTemporalOperationTest.kt   |  21 +--
+ .../io/temporal/workflow/SagaExtTest.kt       |  90 ------------
+ 59 files changed, 151 insertions(+), 2594 deletions(-)
+ delete mode 100644 temporal-kotlin/src/main/kotlin/io/temporal/activity/ActivityExecutionContextExt.kt
+ delete mode 100644 temporal-kotlin/src/main/kotlin/io/temporal/activity/ActivityOptionsExt.kt
+ delete mode 100644 temporal-kotlin/src/main/kotlin/io/temporal/activity/LocalActivityOptionsExt.kt
+ delete mode 100644 temporal-kotlin/src/main/kotlin/io/temporal/client/WorkflowClientExt.kt
+ delete mode 100644 temporal-kotlin/src/main/kotlin/io/temporal/client/WorkflowClientOptionsExt.kt
+ delete mode 100644 temporal-kotlin/src/main/kotlin/io/temporal/client/WorkflowOptionsExt.kt
+ delete mode 100644 temporal-kotlin/src/main/kotlin/io/temporal/client/WorkflowStubExt.kt
+ delete mode 100644 temporal-kotlin/src/main/kotlin/io/temporal/common/RetryOptionsExt.kt
+ delete mode 100644 temporal-kotlin/src/main/kotlin/io/temporal/common/converter/DataConverterExt.kt
+ delete mode 100644 temporal-kotlin/src/main/kotlin/io/temporal/common/converter/KotlinObjectMapperFactory.kt
+ delete mode 100644 temporal-kotlin/src/main/kotlin/io/temporal/common/metadata/ActivityMetadata.kt
+ delete mode 100644 temporal-kotlin/src/main/kotlin/io/temporal/common/metadata/WorkflowMetadata.kt
+ delete mode 100644 temporal-kotlin/src/main/kotlin/io/temporal/kotlin/TemporalDsl.kt
+ delete mode 100644 temporal-kotlin/src/main/kotlin/io/temporal/serviceclient/RpcRetryOptionsExt.kt
+ delete mode 100644 temporal-kotlin/src/main/kotlin/io/temporal/serviceclient/WorkflowServiceStubsExt.kt
+ delete mode 100644 temporal-kotlin/src/main/kotlin/io/temporal/serviceclient/WorkflowServiceStubsOptionsExt.kt
+ delete mode 100644 temporal-kotlin/src/main/kotlin/io/temporal/worker/WorkerExt.kt
+ delete mode 100644 temporal-kotlin/src/main/kotlin/io/temporal/worker/WorkerFactoryExt.kt
+ delete mode 100644 temporal-kotlin/src/main/kotlin/io/temporal/worker/WorkerFactoryOptionsExt.kt
+ delete mode 100644 temporal-kotlin/src/main/kotlin/io/temporal/worker/WorkerOptionsExt.kt
+ delete mode 100644 temporal-kotlin/src/main/kotlin/io/temporal/worker/WorkflowImplementationOptionsExt.kt
+ delete mode 100644 temporal-kotlin/src/main/kotlin/io/temporal/workflow/ActivityStubExt.kt
+ delete mode 100644 temporal-kotlin/src/main/kotlin/io/temporal/workflow/ChildWorkflowOptionsExt.kt
+ delete mode 100644 temporal-kotlin/src/main/kotlin/io/temporal/workflow/ChildWorkflowStubExt.kt
+ delete mode 100644 temporal-kotlin/src/main/kotlin/io/temporal/workflow/ContinueAsNewOptionsExt.kt
+ delete mode 100644 temporal-kotlin/src/main/kotlin/io/temporal/workflow/NexusOperationOptionsExt.kt
+ delete mode 100644 temporal-kotlin/src/main/kotlin/io/temporal/workflow/NexusServiceOptionsExt.kt
+ delete mode 100644 temporal-kotlin/src/main/kotlin/io/temporal/workflow/SagaExt.kt
+ delete mode 100644 temporal-kotlin/src/test/kotlin/io/temporal/activity/ActivityExecutionContextExtTest.kt
+ delete mode 100644 temporal-kotlin/src/test/kotlin/io/temporal/activity/ActivityOptionsExtTest.kt
+ delete mode 100644 temporal-kotlin/src/test/kotlin/io/temporal/activity/LocalActivityOptionsExtTest.kt
+ delete mode 100644 temporal-kotlin/src/test/kotlin/io/temporal/client/WorkflowClientExtTest.kt
+ delete mode 100644 temporal-kotlin/src/test/kotlin/io/temporal/client/WorkflowClientOptionsExtTest.kt
+ delete mode 100644 temporal-kotlin/src/test/kotlin/io/temporal/client/WorkflowOptionsExtTest.kt
+ delete mode 100644 temporal-kotlin/src/test/kotlin/io/temporal/client/WorkflowStubExtTest.kt
+ delete mode 100644 temporal-kotlin/src/test/kotlin/io/temporal/common/RetryOptionsExtTest.kt
+ delete mode 100644 temporal-kotlin/src/test/kotlin/io/temporal/common/converter/DataConverterExtTest.kt
+ delete mode 100644 temporal-kotlin/src/test/kotlin/io/temporal/common/metadata/ActivityNameTest.kt
+ delete mode 100644 temporal-kotlin/src/test/kotlin/io/temporal/common/metadata/WorkflowMethodNameTest.kt
+ delete mode 100644 temporal-kotlin/src/test/kotlin/io/temporal/common/metadata/WorkflowNameTest.kt
+ delete mode 100644 temporal-kotlin/src/test/kotlin/io/temporal/nexus/NexusOperationOptionsExtTest.kt
+ delete mode 100644 temporal-kotlin/src/test/kotlin/io/temporal/nexus/NexusServiceOptionsExtTest.kt
+ delete mode 100644 temporal-kotlin/src/test/kotlin/io/temporal/serviceclient/RpcRetryOptionsExtTest.kt
+ delete mode 100644 temporal-kotlin/src/test/kotlin/io/temporal/worker/WorkerFactoryOptionsExtTest.kt
+ delete mode 100644 temporal-kotlin/src/test/kotlin/io/temporal/worker/WorkerOptionsExtTest.kt
+ delete mode 100644 temporal-kotlin/src/test/kotlin/io/temporal/worker/WorkflowImplementationOptionsExtTest.kt
+ delete mode 100644 temporal-kotlin/src/test/kotlin/io/temporal/workflow/ChildWorkflowOptionsExtTest.kt
+ delete mode 100644 temporal-kotlin/src/test/kotlin/io/temporal/workflow/ContinueAsNewOptionsExtTest.kt
+ delete mode 100644 temporal-kotlin/src/test/kotlin/io/temporal/workflow/KotlinActivityStubExtTest.kt
+ create mode 100644 temporal-kotlin/src/test/kotlin/io/temporal/workflow/KotlinAsyncPrimitiveArgumentChildWorkflowTest.kt
+ delete mode 100644 temporal-kotlin/src/test/kotlin/io/temporal/workflow/KotlinChildWorkflowStubExtTest.kt
+ delete mode 100644 temporal-kotlin/src/test/kotlin/io/temporal/workflow/SagaExtTest.kt
+
+diff --git a/settings.gradle b/settings.gradle
+index 0175c87..cd1106a 100644
+--- a/settings.gradle
++++ b/settings.gradle
+@@ -1,9 +1,9 @@
+ pluginManagement {
+     resolutionStrategy {
+         eachPlugin {
+-            // Exercise Kotlin 2.4 static adapters in the edge test job.
+-            if (requested.id.id == 'org.jetbrains.kotlin.jvm' &&
+-                    providers.gradleProperty('edgeDepsTest').isPresent()) {
++            // Kotlin 2.4 generates the static adapters for method references that box a primitive argument;
++            // temporal-kotlin must be compiled with it so its disassembly service is tested against that form.
++            if (requested.id.id == 'org.jetbrains.kotlin.jvm') {
+                 useVersion('2.4.20')
+             }
+         }
+@@ -24,8 +24,9 @@ include 'temporal-test-server'
+ // project(':temporal-opentelemetry').projectDir = file('contrib/temporal-opentelemetry')
+ // PKWARE-added: native OpenTelemetry tracing instrumentation (client + worker interceptors)
+ include 'temporal-opentelemetry-tracing'
+-// Excluded: uses Jackson's KotlinObjectMapperFactory, not needed by PKWARE consumers
+-// include 'temporal-kotlin'
++// Trimmed to the method-reference disassembly service (no Jackson), which SDK async calls on Kotlin method
++// references require
++include 'temporal-kotlin'
+ // Retained for the one-time relocation POM; implementation lives in ai-integrations.
+ // include 'temporal-spring-ai'
+ // project(':temporal-spring-ai').projectDir = file('contrib/temporal-spring-ai')
+diff --git a/temporal-kotlin/build.gradle b/temporal-kotlin/build.gradle
+index 6b1046f..e60c526 100644
+--- a/temporal-kotlin/build.gradle
++++ b/temporal-kotlin/build.gradle
+@@ -8,28 +8,16 @@ apply plugin: 'org.jetbrains.kotlin.jvm'
+ 
+ description = '''Temporal Workflow Java SDK Kotlin'''
+ 
+-tasks.withType(KotlinCompile).all {
+-    kotlinOptions {
+-        freeCompilerArgs += "-Xopt-in=kotlin.RequiresOptIn"
+-        jvmTarget = project.hasProperty("edgeDepsTest") ? JavaVersion.VERSION_21 : JavaVersion.VERSION_1_8
+-        languageVersion = "${project.hasProperty("edgeDepsTest") ? '2.4' : '1.5'}"
++tasks.withType(KotlinCompile).configureEach {
++    compilerOptions {
++        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_25
+     }
+ }
+ 
+ dependencies {
+-    implementation(platform("com.fasterxml.jackson:jackson-bom:$jacksonVersion"))
+-
+     // this module shouldn't carry temporal-sdk with it, especially for situations when users may be using a shaded artifact
+     compileOnly project(':temporal-sdk')
+ 
+-    implementation "org.jetbrains.kotlin:kotlin-reflect"
+-
+-    implementation "com.fasterxml.jackson.datatype:jackson-datatype-jsr310"
+-    implementation "com.fasterxml.jackson.datatype:jackson-datatype-jdk8"
+-    implementation ("com.fasterxml.jackson.module:jackson-module-kotlin") {
+-        exclude group: 'org.jetbrains.kotlin', module: 'kotlin-reflect'
+-    }
+-
+     testImplementation project(':temporal-testing')
+     testImplementation "junit:junit:${junitVersion}"
+ 
+diff --git a/temporal-kotlin/src/main/kotlin/io/temporal/activity/ActivityExecutionContextExt.kt b/temporal-kotlin/src/main/kotlin/io/temporal/activity/ActivityExecutionContextExt.kt
+deleted file mode 100644
+index 73bd7a5..0000000
+--- a/temporal-kotlin/src/main/kotlin/io/temporal/activity/ActivityExecutionContextExt.kt
++++ /dev/null
+@@ -1,17 +0,0 @@
+-
+-package io.temporal.activity
+-
+-import kotlin.reflect.javaType
+-import kotlin.reflect.typeOf
+-
+-/**
+- * Extracts heartbeat details from the last heartbeat of the current activity attempt or from the
+- * last failed attempt if no heartbeats were sent yet.
+- *
+- * @param T type of the Heartbeat details
+- * @see ActivityExecutionContext.getHeartbeatDetails
+- */
+-@OptIn(ExperimentalStdlibApi::class)
+-inline fun <reified T> ActivityExecutionContext.getHeartbeatDetailsOrNull(): T? {
+-  return getHeartbeatDetails(T::class.java, typeOf<T>().javaType).orElse(null)
+-}
+diff --git a/temporal-kotlin/src/main/kotlin/io/temporal/activity/ActivityOptionsExt.kt b/temporal-kotlin/src/main/kotlin/io/temporal/activity/ActivityOptionsExt.kt
+deleted file mode 100644
+index 9109490..0000000
+--- a/temporal-kotlin/src/main/kotlin/io/temporal/activity/ActivityOptionsExt.kt
++++ /dev/null
+@@ -1,35 +0,0 @@
+-
+-package io.temporal.activity
+-
+-import io.temporal.common.RetryOptions
+-import io.temporal.kotlin.TemporalDsl
+-
+-/**
+- * Options used to configure how an Activity is invoked.
+- *
+- * @see ActivityOptions
+- */
+-inline fun ActivityOptions(
+-  options: @TemporalDsl ActivityOptions.Builder.() -> Unit
+-): ActivityOptions {
+-  return ActivityOptions.newBuilder().apply(options).build()
+-}
+-
+-/**
+- * Create a new instance of [ActivityOptions], optionally overriding some of its properties.
+- */
+-inline fun ActivityOptions.copy(
+-  overrides: @TemporalDsl ActivityOptions.Builder.() -> Unit
+-): ActivityOptions {
+-  return toBuilder().apply(overrides).build()
+-}
+-
+-/**
+- * @see ActivityOptions.Builder.setRetryOptions
+- * @see ActivityOptions.getRetryOptions
+- */
+-inline fun @TemporalDsl ActivityOptions.Builder.setRetryOptions(
+-  retryOptions: @TemporalDsl RetryOptions.Builder.() -> Unit
+-) {
+-  setRetryOptions(RetryOptions(retryOptions))
+-}
+diff --git a/temporal-kotlin/src/main/kotlin/io/temporal/activity/LocalActivityOptionsExt.kt b/temporal-kotlin/src/main/kotlin/io/temporal/activity/LocalActivityOptionsExt.kt
+deleted file mode 100644
+index 5e8d2bb..0000000
+--- a/temporal-kotlin/src/main/kotlin/io/temporal/activity/LocalActivityOptionsExt.kt
++++ /dev/null
+@@ -1,35 +0,0 @@
+-
+-package io.temporal.activity
+-
+-import io.temporal.common.RetryOptions
+-import io.temporal.kotlin.TemporalDsl
+-
+-/**
+- * Options used to configure how a local Activity is invoked.
+- *
+- * @see LocalActivityOptions
+- */
+-inline fun LocalActivityOptions(
+-  options: @TemporalDsl LocalActivityOptions.Builder.() -> Unit
+-): LocalActivityOptions {
+-  return LocalActivityOptions.newBuilder().apply(options).build()
+-}
+-
+-/**
+- * Create a new instance of [LocalActivityOptions], optionally overriding some of its properties.
+- */
+-inline fun LocalActivityOptions.copy(
+-  overrides: @TemporalDsl LocalActivityOptions.Builder.() -> Unit
+-): LocalActivityOptions {
+-  return toBuilder().apply(overrides).build()
+-}
+-
+-/**
+- * @see LocalActivityOptions.Builder.setRetryOptions
+- * @see LocalActivityOptions.getRetryOptions
+- */
+-inline fun @TemporalDsl LocalActivityOptions.Builder.setRetryOptions(
+-  retryOptions: @TemporalDsl RetryOptions.Builder.() -> Unit
+-) {
+-  setRetryOptions(RetryOptions(retryOptions))
+-}
+diff --git a/temporal-kotlin/src/main/kotlin/io/temporal/client/WorkflowClientExt.kt b/temporal-kotlin/src/main/kotlin/io/temporal/client/WorkflowClientExt.kt
+deleted file mode 100644
+index 5fc8770..0000000
+--- a/temporal-kotlin/src/main/kotlin/io/temporal/client/WorkflowClientExt.kt
++++ /dev/null
+@@ -1,112 +0,0 @@
+-
+-package io.temporal.client
+-
+-import io.temporal.api.common.v1.WorkflowExecution
+-import io.temporal.kotlin.TemporalDsl
+-import io.temporal.serviceclient.WorkflowServiceStubs
+-import java.util.Optional
+-
+-/**
+- * Creates client that connects to an instance of the Temporal Service.
+- *
+- * @see WorkflowClient.newInstance
+- */
+-fun WorkflowClient(
+-  service: WorkflowServiceStubs
+-): WorkflowClient {
+-  return WorkflowClient.newInstance(service)
+-}
+-
+-/**
+- * Creates client that connects to an instance of the Temporal Service.
+- *
+- * @see WorkflowClient.newInstance
+- */
+-inline fun WorkflowClient(
+-  service: WorkflowServiceStubs,
+-  options: @TemporalDsl WorkflowClientOptions.Builder.() -> Unit
+-): WorkflowClient {
+-  return WorkflowClient.newInstance(service, WorkflowClientOptions(options))
+-}
+-
+-/**
+- * Creates workflow client stub that can be used to start a single workflow execution.
+- *
+- * @param T interface that given workflow implements
+- * @see WorkflowClient.newWorkflowStub
+- */
+-inline fun <reified T : Any> WorkflowClient.newWorkflowStub(
+-  options: WorkflowOptions
+-): T {
+-  return newWorkflowStub(T::class.java, options)
+-}
+-
+-/**
+- * Creates workflow client stub that can be used to start a single workflow execution.
+- *
+- * @param T interface that given workflow implements
+- * @see WorkflowClient.newWorkflowStub
+- */
+-inline fun <reified T : Any> WorkflowClient.newWorkflowStub(
+-  options: @TemporalDsl WorkflowOptions.Builder.() -> Unit
+-): T {
+-  return newWorkflowStub(T::class.java, WorkflowOptions(options))
+-}
+-
+-/**
+- * Creates workflow client stub for a known execution.
+- *
+- * @param T interface that given workflow implements.
+- * @see WorkflowClient.newWorkflowStub
+- */
+-inline fun <reified T : Any> WorkflowClient.newWorkflowStub(
+-  workflowId: String
+-): T {
+-  return newWorkflowStub(T::class.java, workflowId)
+-}
+-
+-/**
+- * Creates workflow client stub for a known execution.
+- *
+- * @param T interface that given workflow implements.
+- * @see WorkflowClient.newWorkflowStub
+- */
+-inline fun <reified T : Any> WorkflowClient.newWorkflowStub(
+-  workflowId: String,
+-  runId: String?
+-): T {
+-  return newWorkflowStub(T::class.java, workflowId, Optional.ofNullable(runId))
+-}
+-
+-/**
+- * Creates workflow untyped client stub that can be used to start a single workflow execution.
+- *
+- * @see WorkflowClient.newWorkflowStub
+- */
+-inline fun WorkflowClient.newUntypedWorkflowStub(
+-  workflowType: String,
+-  options: @TemporalDsl WorkflowOptions.Builder.() -> Unit
+-): WorkflowStub {
+-  return newUntypedWorkflowStub(workflowType, WorkflowOptions(options))
+-}
+-
+-/**
+- * Invoke `SignalWithStart` operation.
+- *
+- * ```kotlin
+- * val execution = workflowClient.signalWithStart {
+- *     add { workflow.startMethod(startParams) }
+- *     add { workflow.signalMethod(signalParams) }
+- * }
+- * ```
+- *
+- * @param signals Must include exactly two `add` blocks with workflow operations.
+- *        One annotated with `@WorkflowMethod` and another with `@SignalMethod`.
+- * @see WorkflowClient.newSignalWithStartRequest
+- * @see WorkflowClient.signalWithStart
+- */
+-inline fun WorkflowClient.signalWithStart(
+-  signals: @TemporalDsl BatchRequest.() -> Unit
+-): WorkflowExecution {
+-  return signalWithStart(newSignalWithStartRequest().apply(signals))
+-}
+diff --git a/temporal-kotlin/src/main/kotlin/io/temporal/client/WorkflowClientOptionsExt.kt b/temporal-kotlin/src/main/kotlin/io/temporal/client/WorkflowClientOptionsExt.kt
+deleted file mode 100644
+index 1fb9ba8..0000000
+--- a/temporal-kotlin/src/main/kotlin/io/temporal/client/WorkflowClientOptionsExt.kt
++++ /dev/null
+@@ -1,24 +0,0 @@
+-
+-package io.temporal.client
+-
+-import io.temporal.kotlin.TemporalDsl
+-
+-/**
+- * Options for [WorkflowClient] configuration.
+- *
+- * @see WorkflowClientOptions
+- */
+-inline fun WorkflowClientOptions(
+-  options: @TemporalDsl WorkflowClientOptions.Builder.() -> Unit
+-): WorkflowClientOptions {
+-  return WorkflowClientOptions.newBuilder().apply(options).build()
+-}
+-
+-/**
+- * Create a new instance of [WorkflowClientOptions], optionally overriding some of its properties.
+- */
+-inline fun WorkflowClientOptions.copy(
+-  overrides: @TemporalDsl WorkflowClientOptions.Builder.() -> Unit
+-): WorkflowClientOptions {
+-  return toBuilder().apply(overrides).build()
+-}
+diff --git a/temporal-kotlin/src/main/kotlin/io/temporal/client/WorkflowOptionsExt.kt b/temporal-kotlin/src/main/kotlin/io/temporal/client/WorkflowOptionsExt.kt
+deleted file mode 100644
+index e5cbb3e..0000000
+--- a/temporal-kotlin/src/main/kotlin/io/temporal/client/WorkflowOptionsExt.kt
++++ /dev/null
+@@ -1,33 +0,0 @@
+-
+-package io.temporal.client
+-
+-import io.temporal.common.RetryOptions
+-import io.temporal.kotlin.TemporalDsl
+-
+-/**
+- * @see WorkflowOptions
+- */
+-inline fun WorkflowOptions(
+-  options: @TemporalDsl WorkflowOptions.Builder.() -> Unit
+-): WorkflowOptions {
+-  return WorkflowOptions.newBuilder().apply(options).build()
+-}
+-
+-/**
+- * Create a new instance of [WorkflowOptions], optionally overriding some of its properties.
+- */
+-inline fun WorkflowOptions.copy(
+-  overrides: @TemporalDsl WorkflowOptions.Builder.() -> Unit
+-): WorkflowOptions {
+-  return toBuilder().apply(overrides).build()
+-}
+-
+-/**
+- * @see WorkflowOptions.Builder.setRetryOptions
+- * @see WorkflowOptions.getRetryOptions
+- */
+-inline fun @TemporalDsl WorkflowOptions.Builder.setRetryOptions(
+-  retryOptions: @TemporalDsl RetryOptions.Builder.() -> Unit
+-) {
+-  setRetryOptions(RetryOptions(retryOptions))
+-}
+diff --git a/temporal-kotlin/src/main/kotlin/io/temporal/client/WorkflowStubExt.kt b/temporal-kotlin/src/main/kotlin/io/temporal/client/WorkflowStubExt.kt
+deleted file mode 100644
+index 7e56a21..0000000
+--- a/temporal-kotlin/src/main/kotlin/io/temporal/client/WorkflowStubExt.kt
++++ /dev/null
+@@ -1,25 +0,0 @@
+-
+-package io.temporal.client
+-
+-import java.util.concurrent.CompletableFuture
+-import kotlin.reflect.javaType
+-import kotlin.reflect.typeOf
+-
+-/**
+- * Returns workflow result potentially waiting for workflow to complete.
+- *
+- * @param T type of the workflow return value
+- * @see WorkflowStub.getResult
+- */
+-@OptIn(ExperimentalStdlibApi::class)
+-inline fun <reified T> WorkflowStub.getResult(): T {
+-  return getResult(T::class.java, typeOf<T>().javaType)
+-}
+-
+-/**
+- * @see WorkflowStub.getResultAsync
+- */
+-@OptIn(ExperimentalStdlibApi::class)
+-inline fun <reified T> WorkflowStub.getResultAsync(): CompletableFuture<T> {
+-  return getResultAsync(T::class.java, typeOf<T>().javaType)
+-}
+diff --git a/temporal-kotlin/src/main/kotlin/io/temporal/common/RetryOptionsExt.kt b/temporal-kotlin/src/main/kotlin/io/temporal/common/RetryOptionsExt.kt
+deleted file mode 100644
+index e7c4112..0000000
+--- a/temporal-kotlin/src/main/kotlin/io/temporal/common/RetryOptionsExt.kt
++++ /dev/null
+@@ -1,22 +0,0 @@
+-
+-package io.temporal.common
+-
+-import io.temporal.kotlin.TemporalDsl
+-
+-/**
+- * @see RetryOptions
+- */
+-inline fun RetryOptions(
+-  options: @TemporalDsl RetryOptions.Builder.() -> Unit
+-): RetryOptions {
+-  return RetryOptions.newBuilder().apply(options).build()
+-}
+-
+-/**
+- * Create a new instance of [RetryOptions], optionally overriding some of its properties.
+- */
+-inline fun RetryOptions.copy(
+-  overrides: @TemporalDsl RetryOptions.Builder.() -> Unit
+-): RetryOptions {
+-  return toBuilder().apply(overrides).build()
+-}
+diff --git a/temporal-kotlin/src/main/kotlin/io/temporal/common/converter/DataConverterExt.kt b/temporal-kotlin/src/main/kotlin/io/temporal/common/converter/DataConverterExt.kt
+deleted file mode 100644
+index bfdb2e6..0000000
+--- a/temporal-kotlin/src/main/kotlin/io/temporal/common/converter/DataConverterExt.kt
++++ /dev/null
+@@ -1,45 +0,0 @@
+-
+-package io.temporal.common.converter
+-
+-import io.temporal.api.common.v1.Payload
+-import io.temporal.api.common.v1.Payloads
+-import java.util.Optional
+-import kotlin.reflect.javaType
+-import kotlin.reflect.typeOf
+-
+-/**
+- * @see DataConverter.toPayload
+- */
+-fun DataConverter.toPayloadOrNull(value: Any?): Payload? {
+-  return toPayload(value).orElse(null)
+-}
+-
+-/**
+- * @param T type of the object
+- * @see DataConverter.fromPayload
+- */
+-@OptIn(ExperimentalStdlibApi::class)
+-inline fun <reified T> DataConverter.fromPayload(payload: Payload): T? {
+-  return fromPayload(payload, T::class.java, typeOf<T>().javaType)
+-}
+-
+-/**
+- * @see DataConverter.toPayloads
+- */
+-fun DataConverter.toPayloadsOrNull(vararg values: Any?): Payloads? {
+-  return toPayloads(*values).orElse(null)
+-}
+-
+-/**
+- * Implements conversion of an array of values of different types. Useful for deserializing
+- * arguments of function invocations.
+- *
+- * @param index index of the value in the payloads
+- * @param content serialized value to convert to Java objects.
+- * @param T type of the parameter stored in the [content]
+- * @see DataConverter.fromPayloads
+- */
+-@OptIn(ExperimentalStdlibApi::class)
+-inline fun <reified T> DataConverter.fromPayloads(index: Int, content: Payloads?): T? {
+-  return fromPayloads(index, Optional.ofNullable(content), T::class.java, typeOf<T>().javaType)
+-}
+diff --git a/temporal-kotlin/src/main/kotlin/io/temporal/common/converter/KotlinObjectMapperFactory.kt b/temporal-kotlin/src/main/kotlin/io/temporal/common/converter/KotlinObjectMapperFactory.kt
+deleted file mode 100644
+index 621d02f..0000000
+--- a/temporal-kotlin/src/main/kotlin/io/temporal/common/converter/KotlinObjectMapperFactory.kt
++++ /dev/null
+@@ -1,20 +0,0 @@
+-
+-package io.temporal.common.converter
+-
+-import com.fasterxml.jackson.databind.ObjectMapper
+-import com.fasterxml.jackson.module.kotlin.KotlinModule
+-
+-class KotlinObjectMapperFactory {
+-  companion object {
+-    @JvmStatic
+-    fun new(): ObjectMapper {
+-      val mapper = JacksonJsonPayloadConverter.newDefaultObjectMapper()
+-
+-      // use deprecated constructor instead of builder to maintain compatibility with old jackson versions
+-      @Suppress("deprecation")
+-      val km = KotlinModule()
+-      mapper.registerModule(km)
+-      return mapper
+-    }
+-  }
+-}
+diff --git a/temporal-kotlin/src/main/kotlin/io/temporal/common/metadata/ActivityMetadata.kt b/temporal-kotlin/src/main/kotlin/io/temporal/common/metadata/ActivityMetadata.kt
+deleted file mode 100644
+index d35c8e1..0000000
+--- a/temporal-kotlin/src/main/kotlin/io/temporal/common/metadata/ActivityMetadata.kt
++++ /dev/null
+@@ -1,21 +0,0 @@
+-
+-package io.temporal.common.metadata
+-
+-import kotlin.reflect.KFunction
+-import kotlin.reflect.jvm.javaMethod
+-
+-/**
+- * Resolves activity name by the activity method reference.
+- *
+- * ```kotlin
+- * val activityName = activityName(ActivityInterface::activityMethod)
+- * ```
+- */
+-fun activityName(method: KFunction<*>): String {
+-  val javaMethod = method.javaMethod
+-    ?: throw IllegalArgumentException("Invalid method reference $method")
+-  val interfaceMetadata = POJOActivityInterfaceMetadata.newInstance(javaMethod.declaringClass)
+-  val methodMetadata = interfaceMetadata.methodsMetadata.find { it.method == javaMethod }
+-    ?: throw IllegalArgumentException("Not an activity method reference $method")
+-  return methodMetadata.activityTypeName
+-}
+diff --git a/temporal-kotlin/src/main/kotlin/io/temporal/common/metadata/WorkflowMetadata.kt b/temporal-kotlin/src/main/kotlin/io/temporal/common/metadata/WorkflowMetadata.kt
+deleted file mode 100644
+index aee706e..0000000
+--- a/temporal-kotlin/src/main/kotlin/io/temporal/common/metadata/WorkflowMetadata.kt
++++ /dev/null
+@@ -1,63 +0,0 @@
+-
+-package io.temporal.common.metadata
+-
+-import kotlin.reflect.KFunction
+-import kotlin.reflect.jvm.javaMethod
+-
+-/**
+- * Resolves workflow name by the workflow interface.
+- *
+- * ```kotlin
+- * val workflowName = workflowName(WorkflowInterface::class.java)
+- * ```
+- */
+-fun workflowName(workflowClass: Class<*>): String {
+-  val workflowInterfaceMetadata = POJOWorkflowInterfaceMetadata.newInstance(workflowClass)
+-  return workflowInterfaceMetadata.workflowType.orElse(null)
+-    ?: throw IllegalArgumentException("$workflowClass does not define a workflow method")
+-}
+-
+-/**
+- * Resolves workflow name by the workflow interface.
+- *
+- * ```kotlin
+- * val workflowName = workflowName<WorkflowInterface>()
+- * ```
+- */
+-inline fun <reified T : Any> workflowName(): String {
+-  return workflowName(T::class.java)
+-}
+-
+-/**
+- * Resolves workflow signal name by the workflow signal method reference.
+- *
+- * ```kotlin
+- * val workflowSignalName = workflowSignalName(WorkflowInterface::signalMethod)
+- * ```
+- */
+-fun workflowSignalName(method: KFunction<*>): String {
+-  return workflowMethodName(method, WorkflowMethodType.SIGNAL)
+-}
+-
+-/**
+- * Resolves workflow query type by the workflow query method reference.
+- *
+- * ```kotlin
+- * val workflowQueryType = workflowQueryType(WorkflowInterface::queryMethod)
+- * ```
+- */
+-fun workflowQueryType(method: KFunction<*>): String {
+-  return workflowMethodName(method, WorkflowMethodType.QUERY)
+-}
+-
+-private fun workflowMethodName(method: KFunction<*>, type: WorkflowMethodType): String {
+-  val javaMethod = method.javaMethod
+-    ?: throw IllegalArgumentException("Invalid method reference $method")
+-  val interfaceMetadata = POJOWorkflowInterfaceMetadata.newInstance(javaMethod.declaringClass)
+-  val methodMetadata = interfaceMetadata.methodsMetadata.find { it.workflowMethod == javaMethod }
+-    ?: throw IllegalArgumentException("Not a workflow method reference $method")
+-  if (methodMetadata.type != type) {
+-    throw IllegalArgumentException("Workflow method $method is not of expected type $type")
+-  }
+-  return methodMetadata.name
+-}
+diff --git a/temporal-kotlin/src/main/kotlin/io/temporal/kotlin/TemporalDsl.kt b/temporal-kotlin/src/main/kotlin/io/temporal/kotlin/TemporalDsl.kt
+deleted file mode 100644
+index b8f500f..0000000
+--- a/temporal-kotlin/src/main/kotlin/io/temporal/kotlin/TemporalDsl.kt
++++ /dev/null
+@@ -1,11 +0,0 @@
+-
+-package io.temporal.kotlin
+-
+-/**
+- * [Scope control](https://kotlinlang.org/docs/type-safe-builders.html#scope-control-dslmarker)
+- * marker annotation for DSL-like code blocks that target Temporal SDK classes.
+- */
+-@DslMarker
+-@Target(AnnotationTarget.TYPE, AnnotationTarget.CLASS)
+-@Retention(AnnotationRetention.SOURCE)
+-annotation class TemporalDsl
+diff --git a/temporal-kotlin/src/main/kotlin/io/temporal/serviceclient/RpcRetryOptionsExt.kt b/temporal-kotlin/src/main/kotlin/io/temporal/serviceclient/RpcRetryOptionsExt.kt
+deleted file mode 100644
+index 6796952..0000000
+--- a/temporal-kotlin/src/main/kotlin/io/temporal/serviceclient/RpcRetryOptionsExt.kt
++++ /dev/null
+@@ -1,22 +0,0 @@
+-
+-package io.temporal.serviceclient
+-
+-import io.temporal.kotlin.TemporalDsl
+-
+-/**
+- * @see RpcRetryOptions
+- */
+-inline fun RpcRetryOptions(
+-  options: @TemporalDsl RpcRetryOptions.Builder.() -> Unit
+-): RpcRetryOptions {
+-  return RpcRetryOptions.newBuilder().apply(options).build()
+-}
+-
+-/**
+- * Create a new instance of [RpcRetryOptions], optionally overriding some of its properties.
+- */
+-inline fun RpcRetryOptions.copy(
+-  overrides: @TemporalDsl RpcRetryOptions.Builder.() -> Unit
+-): RpcRetryOptions {
+-  return RpcRetryOptions.newBuilder(this).apply(overrides).build()
+-}
+diff --git a/temporal-kotlin/src/main/kotlin/io/temporal/serviceclient/WorkflowServiceStubsExt.kt b/temporal-kotlin/src/main/kotlin/io/temporal/serviceclient/WorkflowServiceStubsExt.kt
+deleted file mode 100644
+index 16ecefd..0000000
+--- a/temporal-kotlin/src/main/kotlin/io/temporal/serviceclient/WorkflowServiceStubsExt.kt
++++ /dev/null
+@@ -1,94 +0,0 @@
+-
+-package io.temporal.serviceclient
+-
+-import io.temporal.kotlin.TemporalDsl
+-import kotlin.time.Duration
+-import kotlin.time.ExperimentalTime
+-import kotlin.time.toJavaDuration
+-import java.time.Duration as JavaDuration
+-
+-/**
+- * Create gRPC connection stubs using default options.
+- *
+- * @see WorkflowServiceStubs.newInstance
+- */
+-@Deprecated("Use LocalWorkflowServiceStubs()", replaceWith = ReplaceWith("LocalWorkflowServiceStubs()"))
+-fun WorkflowServiceStubs(): WorkflowServiceStubs {
+-  @Suppress("DEPRECATION")
+-  return WorkflowServiceStubs.newInstance()
+-}
+-
+-/**
+- * Create gRPC connection stubs using provided [options].
+- *
+- * @see WorkflowServiceStubs.newInstance
+- */
+-@Deprecated("Use LazyWorkflowServiceStubs(options) or ConnectedWorkflowServiceStubs(options)")
+-inline fun WorkflowServiceStubs(
+-  options: @TemporalDsl WorkflowServiceStubsOptions.Builder.() -> Unit
+-): WorkflowServiceStubs {
+-  @Suppress("DEPRECATION")
+-  return WorkflowServiceStubs.newInstance(WorkflowServiceStubsOptions(options))
+-}
+-
+-/**
+- * Create WorkflowService gRPC stubs pointed on to the locally running Temporal Server.
+- *
+- * @see WorkflowServiceStubs.newLocalServiceStubs
+- */
+-fun LocalWorkflowServiceStubs(): WorkflowServiceStubs {
+-  return WorkflowServiceStubs.newLocalServiceStubs()
+-}
+-
+-/**
+- * Create WorkflowService gRPC stubs using provided [options].
+- *
+- * @see WorkflowServiceStubs.newServiceStubs
+- */
+-inline fun LazyWorkflowServiceStubs(
+-  options: @TemporalDsl WorkflowServiceStubsOptions.Builder.() -> Unit
+-): WorkflowServiceStubs {
+-  return WorkflowServiceStubs.newServiceStubs(WorkflowServiceStubsOptions(options))
+-}
+-
+-/**
+- * Create WorkflowService gRPC stubs using provided [options].
+- *
+- * @see WorkflowServiceStubs.newConnectedServiceStubs
+- */
+-@ExperimentalTime
+-@Deprecated(
+-  "Use ConnectedWorkflowServiceStubs(timeout, options)",
+-  ReplaceWith("ConnectedWorkflowServiceStubs(timeout, options)")
+-)
+-inline fun ConnectedWorkflowServiceStubs(
+-  options: @TemporalDsl WorkflowServiceStubsOptions.Builder.() -> Unit,
+-  timeout: Duration
+-): WorkflowServiceStubs {
+-  return ConnectedWorkflowServiceStubs(timeout, options)
+-}
+-
+-/**
+- * Create WorkflowService gRPC stubs using provided [options].
+- *
+- * @see WorkflowServiceStubs.newConnectedServiceStubs
+- */
+-@ExperimentalTime
+-inline fun ConnectedWorkflowServiceStubs(
+-  timeout: Duration,
+-  options: @TemporalDsl WorkflowServiceStubsOptions.Builder.() -> Unit
+-): WorkflowServiceStubs {
+-  return ConnectedWorkflowServiceStubs(timeout.toJavaDuration(), options)
+-}
+-
+-/**
+- * Create WorkflowService gRPC stubs using provided [options].
+- *
+- * @see WorkflowServiceStubs.newConnectedServiceStubs
+- */
+-inline fun ConnectedWorkflowServiceStubs(
+-  timeout: JavaDuration? = null,
+-  options: @TemporalDsl WorkflowServiceStubsOptions.Builder.() -> Unit
+-): WorkflowServiceStubs {
+-  return WorkflowServiceStubs.newConnectedServiceStubs(WorkflowServiceStubsOptions(options), timeout)
+-}
+diff --git a/temporal-kotlin/src/main/kotlin/io/temporal/serviceclient/WorkflowServiceStubsOptionsExt.kt b/temporal-kotlin/src/main/kotlin/io/temporal/serviceclient/WorkflowServiceStubsOptionsExt.kt
+deleted file mode 100644
+index 06929df..0000000
+--- a/temporal-kotlin/src/main/kotlin/io/temporal/serviceclient/WorkflowServiceStubsOptionsExt.kt
++++ /dev/null
+@@ -1,22 +0,0 @@
+-
+-package io.temporal.serviceclient
+-
+-import io.temporal.kotlin.TemporalDsl
+-
+-/**
+- * @see WorkflowServiceStubsOptions
+- */
+-inline fun WorkflowServiceStubsOptions(
+-  options: @TemporalDsl WorkflowServiceStubsOptions.Builder.() -> Unit
+-): WorkflowServiceStubsOptions {
+-  return WorkflowServiceStubsOptions.newBuilder().apply(options).build()
+-}
+-
+-/**
+- * Create a new instance of [WorkflowServiceStubsOptions], optionally overriding some of its properties.
+- */
+-inline fun WorkflowServiceStubsOptions.copy(
+-  overrides: @TemporalDsl WorkflowServiceStubsOptions.Builder.() -> Unit
+-): WorkflowServiceStubsOptions {
+-  return WorkflowServiceStubsOptions.newBuilder(this).apply(overrides).build()
+-}
+diff --git a/temporal-kotlin/src/main/kotlin/io/temporal/worker/WorkerExt.kt b/temporal-kotlin/src/main/kotlin/io/temporal/worker/WorkerExt.kt
+deleted file mode 100644
+index 7d78606..0000000
+--- a/temporal-kotlin/src/main/kotlin/io/temporal/worker/WorkerExt.kt
++++ /dev/null
+@@ -1,121 +0,0 @@
+-
+-package io.temporal.worker
+-
+-import io.temporal.kotlin.TemporalDsl
+-
+-/**
+- * Registers workflow implementation classes with a worker.
+- *
+- * @see Worker.registerWorkflowImplementationTypes
+- */
+-inline fun Worker.registerWorkflowImplementationTypes(
+-  vararg workflowImplementationClasses: Class<*>,
+-  options: @TemporalDsl WorkflowImplementationOptions.Builder.() -> Unit
+-) {
+-  registerWorkflowImplementationTypes(
+-    WorkflowImplementationOptions(options),
+-    *workflowImplementationClasses
+-  )
+-}
+-
+-/**
+- * Registers a single workflow implementation class with a worker.
+- *
+- * @param T workflow implementation type to register
+- * @see Worker.registerWorkflowImplementationTypes
+- */
+-inline fun <reified T : Any> Worker.registerWorkflowImplementationType() {
+-  registerWorkflowImplementationTypes(T::class.java)
+-}
+-
+-/**
+- * Registers a single workflow implementation class with a worker.
+- *
+- * @param T workflow implementation type to register
+- * @see Worker.registerWorkflowImplementationTypes
+- */
+-inline fun <reified T : Any> Worker.registerWorkflowImplementationType(
+-  options: @TemporalDsl WorkflowImplementationOptions.Builder.() -> Unit
+-) {
+-  registerWorkflowImplementationTypes(T::class.java, options = options)
+-}
+-
+-/**
+- * Configures a factory to use when an instance of a workflow implementation is created.
+- *
+- * @param T Workflow interface that this factory implements
+- * @param factory factory that when called creates a new instance of the workflow implementation
+- * object.
+- * @see Worker.addWorkflowImplementationFactory
+- * @deprecated See deprecation notes on [Worker.addWorkflowImplementationFactory]
+- */
+-@Deprecated(
+-  "Use registerWorkflowImplementationFactory instead",
+-  ReplaceWith("this.registerWorkflowImplementationFactory(options, factory)")
+-)
+-@Suppress("Deprecation")
+-inline fun <reified T : Any> Worker.addWorkflowImplementationFactory(
+-  options: WorkflowImplementationOptions,
+-  noinline factory: () -> T
+-) {
+-  addWorkflowImplementationFactory(options, T::class.java, factory)
+-}
+-
+-/**
+- * Configures a factory to use when an instance of a workflow implementation is created.
+- * Please read an original [Worker.registerWorkflowImplementationFactory] method doc because
+- * this method has a limited usage.
+- *
+- * @param T Workflow interface that this factory implements
+- * @param factory factory that when called creates a new instance of the workflow implementation
+- * object.
+- * @param options custom workflow implementation options for a worker
+- * @see Worker.registerWorkflowImplementationFactory
+- */
+-inline fun <reified T : Any> Worker.registerWorkflowImplementationFactory(
+-  options: WorkflowImplementationOptions,
+-  noinline factory: () -> T
+-) {
+-  registerWorkflowImplementationFactory(T::class.java, factory, options)
+-}
+-
+-/**
+- * This method may behave differently from your expectations!
+- * Read deprecation and migration notes on [Worker.addWorkflowImplementationFactory].
+- * Configures a factory to use when an instance of a workflow implementation is created.
+- *
+- * ```kotlin
+- * worker.addWorkflowImplementationFactory<ChildWorkflow> {
+- *   val child = mock<ChildWorkflow>()
+- *   when(child.workflow(anyString(), anyString())).thenReturn("result1")
+- *   child
+- * }
+- * ```
+- *
+- * @param T Workflow interface that this factory implements
+- * @param factory factory that when called creates a new instance of the workflow implementation
+- * object.
+- * @see Worker.addWorkflowImplementationFactory
+- */
+-@Deprecated("Use registerWorkflowImplementationFactory instead", ReplaceWith("this.registerWorkflowImplementationFactory(factory)"))
+-@Suppress("Deprecation")
+-inline fun <reified T : Any> Worker.addWorkflowImplementationFactory(
+-  noinline factory: () -> T
+-) {
+-  addWorkflowImplementationFactory(T::class.java, factory)
+-}
+-
+-/**
+- * Configures a factory to use when an instance of a workflow implementation is created. <br>
+- * Please read an original [Worker.registerWorkflowImplementationFactory] method doc because this method has a limited usage
+- *
+- * @param T Workflow interface that this factory implements
+- * @param factory factory that when called creates a new instance of the workflow implementation
+- * object.
+- * @see Worker.registerWorkflowImplementationFactory
+- */
+-inline fun <reified T : Any> Worker.registerWorkflowImplementationFactory(
+-  noinline factory: () -> T
+-) {
+-  registerWorkflowImplementationFactory(T::class.java, factory)
+-}
+diff --git a/temporal-kotlin/src/main/kotlin/io/temporal/worker/WorkerFactoryExt.kt b/temporal-kotlin/src/main/kotlin/io/temporal/worker/WorkerFactoryExt.kt
+deleted file mode 100644
+index 27aab5d..0000000
+--- a/temporal-kotlin/src/main/kotlin/io/temporal/worker/WorkerFactoryExt.kt
++++ /dev/null
+@@ -1,36 +0,0 @@
+-
+-package io.temporal.worker
+-
+-import io.temporal.client.WorkflowClient
+-import io.temporal.kotlin.TemporalDsl
+-
+-/**
+- * @see WorkerFactory
+- */
+-fun WorkerFactory(
+-  workflowClient: WorkflowClient
+-): WorkerFactory {
+-  return WorkerFactory.newInstance(workflowClient)
+-}
+-
+-/**
+- * @see WorkerFactory
+- */
+-fun WorkerFactory(
+-  workflowClient: WorkflowClient,
+-  options: @TemporalDsl WorkerFactoryOptions.Builder.() -> Unit
+-): WorkerFactory {
+-  return WorkerFactory.newInstance(workflowClient, WorkerFactoryOptions(options))
+-}
+-
+-/**
+- * Creates worker that connects to an instance of the Temporal Service.
+- *
+- * @see WorkerFactory.newWorker
+- */
+-inline fun WorkerFactory.newWorker(
+-  taskQueue: String,
+-  options: @TemporalDsl WorkerOptions.Builder.() -> Unit
+-): Worker {
+-  return newWorker(taskQueue, WorkerOptions(options))
+-}
+diff --git a/temporal-kotlin/src/main/kotlin/io/temporal/worker/WorkerFactoryOptionsExt.kt b/temporal-kotlin/src/main/kotlin/io/temporal/worker/WorkerFactoryOptionsExt.kt
+deleted file mode 100644
+index 560087e..0000000
+--- a/temporal-kotlin/src/main/kotlin/io/temporal/worker/WorkerFactoryOptionsExt.kt
++++ /dev/null
+@@ -1,22 +0,0 @@
+-
+-package io.temporal.worker
+-
+-import io.temporal.kotlin.TemporalDsl
+-
+-/**
+- * @see WorkerFactoryOptions
+- */
+-inline fun WorkerFactoryOptions(
+-  options: @TemporalDsl WorkerFactoryOptions.Builder.() -> Unit
+-): WorkerFactoryOptions {
+-  return WorkerFactoryOptions.newBuilder().apply(options).build()
+-}
+-
+-/**
+- * Create a new instance of [WorkerFactoryOptions], optionally overriding some of its properties.
+- */
+-inline fun WorkerFactoryOptions.copy(
+-  overrides: @TemporalDsl WorkerFactoryOptions.Builder.() -> Unit
+-): WorkerFactoryOptions {
+-  return toBuilder().apply(overrides).build()
+-}
+diff --git a/temporal-kotlin/src/main/kotlin/io/temporal/worker/WorkerOptionsExt.kt b/temporal-kotlin/src/main/kotlin/io/temporal/worker/WorkerOptionsExt.kt
+deleted file mode 100644
+index 858e5c4..0000000
+--- a/temporal-kotlin/src/main/kotlin/io/temporal/worker/WorkerOptionsExt.kt
++++ /dev/null
+@@ -1,22 +0,0 @@
+-
+-package io.temporal.worker
+-
+-import io.temporal.kotlin.TemporalDsl
+-
+-/**
+- * @see WorkerOptions
+- */
+-inline fun WorkerOptions(
+-  options: @TemporalDsl WorkerOptions.Builder.() -> Unit
+-): WorkerOptions {
+-  return WorkerOptions.newBuilder().apply(options).build()
+-}
+-
+-/**
+- * Create a new instance of [WorkerOptions], optionally overriding some of its properties.
+- */
+-inline fun WorkerOptions.copy(
+-  overrides: @TemporalDsl WorkerOptions.Builder.() -> Unit
+-): WorkerOptions {
+-  return WorkerOptions.newBuilder(this).apply(overrides).build()
+-}
+diff --git a/temporal-kotlin/src/main/kotlin/io/temporal/worker/WorkflowImplementationOptionsExt.kt b/temporal-kotlin/src/main/kotlin/io/temporal/worker/WorkflowImplementationOptionsExt.kt
+deleted file mode 100644
+index efa04ed..0000000
+--- a/temporal-kotlin/src/main/kotlin/io/temporal/worker/WorkflowImplementationOptionsExt.kt
++++ /dev/null
+@@ -1,94 +0,0 @@
+-
+-package io.temporal.worker
+-
+-import io.temporal.activity.ActivityOptions
+-import io.temporal.activity.LocalActivityOptions
+-import io.temporal.common.metadata.activityName
+-import io.temporal.kotlin.TemporalDsl
+-
+-/**
+- * @see WorkflowImplementationOptions
+- */
+-inline fun WorkflowImplementationOptions(
+-  options: @TemporalDsl WorkflowImplementationOptions.Builder.() -> Unit
+-): WorkflowImplementationOptions {
+-  return WorkflowImplementationOptions.newBuilder().apply(options).build()
+-}
+-
+-/**
+- * Set individual Activity options per `activityType`.
+- *
+- * The [activityName] method could be used resolve activity method references to activity names:
+- *
+- * ```kotlin
+- * val options = WorkflowImplementationOptions {
+- *   // ...
+- *   setActivityOptions(
+- *     activityName(Activity1::method1) to ActivityOptions {
+- *       // options for activity method1
+- *     },
+- *     activityName(Activity2::method2) to ActivityOptions {
+- *       // options for activity method2
+- *     },
+- *   )
+- * }
+- * ```
+- *
+- * @param activityOptions map from activityType to [ActivityOptions]
+- * @see WorkflowImplementationOptions.Builder.setActivityOptions
+- * @see WorkflowImplementationOptions.getActivityOptions
+- */
+-fun WorkflowImplementationOptions.Builder.setActivityOptions(
+-  vararg activityOptions: Pair<String, ActivityOptions>
+-) {
+-  setActivityOptions(activityOptions.toMap())
+-}
+-
+-/**
+- * @see WorkflowImplementationOptions.Builder.setDefaultActivityOptions
+- * @see WorkflowImplementationOptions.getDefaultActivityOptions
+- */
+-inline fun @TemporalDsl WorkflowImplementationOptions.Builder.setDefaultActivityOptions(
+-  defaultActivityOptions: @TemporalDsl ActivityOptions.Builder.() -> Unit
+-) {
+-  setDefaultActivityOptions(ActivityOptions(defaultActivityOptions))
+-}
+-
+-/**
+- * Set individual Local Activity options per `activityType`.
+- *
+- * The [activityName] method could be used resolve activity method references to activity names:
+- *
+- * ```kotlin
+- * val options = WorkflowImplementationOptions {
+- *   // ...
+- *   setLocalActivityOptions(
+- *     localActivityName(Activity1::method1) to LocalActivityOptions {
+- *       // options for local activity method1
+- *     },
+- *     localActivityName(Activity2::method2) to LocalActivityOptions {
+- *       // options for local activity method2
+- *     },
+- *   )
+- * }
+- * ```
+- *
+- * @param localActivityOptions map from activityType to [LocalActivityOptions]
+- * @see WorkflowImplementationOptions.Builder.setLocalActivityOptions
+- * @see WorkflowImplementationOptions.getLocalActivityOptions
+- */
+-fun WorkflowImplementationOptions.Builder.setLocalActivityOptions(
+-  vararg localActivityOptions: Pair<String, LocalActivityOptions>
+-) {
+-  setLocalActivityOptions(localActivityOptions.toMap())
+-}
+-
+-/**
+- * @see WorkflowImplementationOptions.Builder.setDefaultLocalActivityOptions
+- * @see WorkflowImplementationOptions.getDefaultLocalActivityOptions
+- */
+-inline fun @TemporalDsl WorkflowImplementationOptions.Builder.setDefaultLocalActivityOptions(
+-  defaultLocalActivityOptions: @TemporalDsl LocalActivityOptions.Builder.() -> Unit
+-) {
+-  setDefaultLocalActivityOptions(LocalActivityOptions(defaultLocalActivityOptions))
+-}
+diff --git a/temporal-kotlin/src/main/kotlin/io/temporal/workflow/ActivityStubExt.kt b/temporal-kotlin/src/main/kotlin/io/temporal/workflow/ActivityStubExt.kt
+deleted file mode 100644
+index 7ae79dc..0000000
+--- a/temporal-kotlin/src/main/kotlin/io/temporal/workflow/ActivityStubExt.kt
++++ /dev/null
+@@ -1,34 +0,0 @@
+-
+-package io.temporal.workflow
+-
+-import kotlin.reflect.javaType
+-import kotlin.reflect.typeOf
+-
+-/**
+- * Executes an activity by its type name and arguments. Blocks until the activity completion.
+- *
+- * @param activityName name of an activity type to execute.
+- * @param T the expected return class of the activity. Use `Void` for activities that return void
+- * type.
+- * @see ActivityStub.execute
+- */
+-@OptIn(ExperimentalStdlibApi::class)
+-inline fun <reified T> ActivityStub.execute(activityName: String, vararg args: Any?): T {
+-  return execute(activityName, T::class.java, typeOf<T>().javaType, *args)
+-}
+-
+-/**
+- * Executes an activity asynchronously by its type name and arguments.
+- *
+- * @param activityName name of an activity type to execute.
+- * @param T the expected return class of the activity. Use `Void` for activities that return void
+- * type.
+- * @see ActivityStub.executeAsync
+- */
+-@OptIn(ExperimentalStdlibApi::class)
+-inline fun <reified T> ActivityStub.executeAsync(
+-  activityName: String,
+-  vararg args: Any?
+-): Promise<T> {
+-  return executeAsync(activityName, T::class.java, typeOf<T>().javaType, *args)
+-}
+diff --git a/temporal-kotlin/src/main/kotlin/io/temporal/workflow/ChildWorkflowOptionsExt.kt b/temporal-kotlin/src/main/kotlin/io/temporal/workflow/ChildWorkflowOptionsExt.kt
+deleted file mode 100644
+index 31aa20a..0000000
+--- a/temporal-kotlin/src/main/kotlin/io/temporal/workflow/ChildWorkflowOptionsExt.kt
++++ /dev/null
+@@ -1,33 +0,0 @@
+-
+-package io.temporal.workflow
+-
+-import io.temporal.common.RetryOptions
+-import io.temporal.kotlin.TemporalDsl
+-
+-/**
+- * @see ChildWorkflowOptions
+- */
+-inline fun ChildWorkflowOptions(
+-  options: @TemporalDsl ChildWorkflowOptions.Builder.() -> Unit
+-): ChildWorkflowOptions {
+-  return ChildWorkflowOptions.newBuilder().apply(options).build()
+-}
+-
+-/**
+- * Create a new instance of [ChildWorkflowOptions], optionally overriding some of its properties.
+- */
+-inline fun ChildWorkflowOptions.copy(
+-  overrides: @TemporalDsl ChildWorkflowOptions.Builder.() -> Unit
+-): ChildWorkflowOptions {
+-  return toBuilder().apply(overrides).build()
+-}
+-
+-/**
+- * @see ChildWorkflowOptions.Builder.setRetryOptions
+- * @see ChildWorkflowOptions.getRetryOptions
+- */
+-inline fun @TemporalDsl ChildWorkflowOptions.Builder.setRetryOptions(
+-  retryOptions: @TemporalDsl RetryOptions.Builder.() -> Unit
+-) {
+-  setRetryOptions(RetryOptions(retryOptions))
+-}
+diff --git a/temporal-kotlin/src/main/kotlin/io/temporal/workflow/ChildWorkflowStubExt.kt b/temporal-kotlin/src/main/kotlin/io/temporal/workflow/ChildWorkflowStubExt.kt
+deleted file mode 100644
+index bf005d4..0000000
+--- a/temporal-kotlin/src/main/kotlin/io/temporal/workflow/ChildWorkflowStubExt.kt
++++ /dev/null
+@@ -1,21 +0,0 @@
+-
+-package io.temporal.workflow
+-
+-import kotlin.reflect.javaType
+-import kotlin.reflect.typeOf
+-
+-/**
+- * @see ChildWorkflowStub.execute
+- */
+-@OptIn(ExperimentalStdlibApi::class)
+-inline fun <reified T> ChildWorkflowStub.execute(vararg args: Any?): T {
+-  return execute(T::class.java, typeOf<T>().javaType, *args)
+-}
+-
+-/**
+- * @see ChildWorkflowStub.executeAsync
+- */
+-@OptIn(ExperimentalStdlibApi::class)
+-inline fun <reified T> ChildWorkflowStub.executeAsync(vararg args: Any?): Promise<T> {
+-  return executeAsync(T::class.java, typeOf<T>().javaType, *args)
+-}
+diff --git a/temporal-kotlin/src/main/kotlin/io/temporal/workflow/ContinueAsNewOptionsExt.kt b/temporal-kotlin/src/main/kotlin/io/temporal/workflow/ContinueAsNewOptionsExt.kt
+deleted file mode 100644
+index 8cf9f0f..0000000
+--- a/temporal-kotlin/src/main/kotlin/io/temporal/workflow/ContinueAsNewOptionsExt.kt
++++ /dev/null
+@@ -1,22 +0,0 @@
+-
+-package io.temporal.workflow
+-
+-import io.temporal.kotlin.TemporalDsl
+-
+-/**
+- * @see ContinueAsNewOptions
+- */
+-inline fun ContinueAsNewOptions(
+-  options: @TemporalDsl ContinueAsNewOptions.Builder.() -> Unit
+-): ContinueAsNewOptions {
+-  return ContinueAsNewOptions.newBuilder().apply(options).build()
+-}
+-
+-/**
+- * Create a new instance of [ContinueAsNewOptions], optionally overriding some of its properties.
+- */
+-inline fun ContinueAsNewOptions.copy(
+-  overrides: @TemporalDsl ContinueAsNewOptions.Builder.() -> Unit
+-): ContinueAsNewOptions {
+-  return ContinueAsNewOptions.newBuilder(this).apply(overrides).build()
+-}
+diff --git a/temporal-kotlin/src/main/kotlin/io/temporal/workflow/NexusOperationOptionsExt.kt b/temporal-kotlin/src/main/kotlin/io/temporal/workflow/NexusOperationOptionsExt.kt
+deleted file mode 100644
+index 0cabdc7..0000000
+--- a/temporal-kotlin/src/main/kotlin/io/temporal/workflow/NexusOperationOptionsExt.kt
++++ /dev/null
+@@ -1,22 +0,0 @@
+-
+-package io.temporal.workflow
+-
+-import io.temporal.kotlin.TemporalDsl
+-
+-/**
+- * @see NexusOperationOptions
+- */
+-inline fun NexusOperationOptions(
+-  options: @TemporalDsl NexusOperationOptions.Builder.() -> Unit
+-): NexusOperationOptions {
+-  return NexusOperationOptions.newBuilder().apply(options).build()
+-}
+-
+-/**
+- * Create a new instance of [NexusOperationOptions], optionally overriding some of its properties.
+- */
+-inline fun NexusOperationOptions.copy(
+-  overrides: @TemporalDsl NexusOperationOptions.Builder.() -> Unit
+-): NexusOperationOptions {
+-  return toBuilder().apply(overrides).build()
+-}
+diff --git a/temporal-kotlin/src/main/kotlin/io/temporal/workflow/NexusServiceOptionsExt.kt b/temporal-kotlin/src/main/kotlin/io/temporal/workflow/NexusServiceOptionsExt.kt
+deleted file mode 100644
+index ff1c1c7..0000000
+--- a/temporal-kotlin/src/main/kotlin/io/temporal/workflow/NexusServiceOptionsExt.kt
++++ /dev/null
+@@ -1,22 +0,0 @@
+-
+-package io.temporal.workflow
+-
+-import io.temporal.kotlin.TemporalDsl
+-
+-/**
+- * @see NexusServiceOptions
+- */
+-inline fun NexusServiceOptions(
+-  options: @TemporalDsl NexusServiceOptions.Builder.() -> Unit
+-): NexusServiceOptions {
+-  return NexusServiceOptions.newBuilder().apply(options).build()
+-}
+-
+-/**
+- * Create a new instance of [NexusServiceOptions], optionally overriding some of its properties.
+- */
+-inline fun NexusServiceOptions.copy(
+-  overrides: @TemporalDsl NexusServiceOptions.Builder.() -> Unit
+-): NexusServiceOptions {
+-  return toBuilder().apply(overrides).build()
+-}
+diff --git a/temporal-kotlin/src/main/kotlin/io/temporal/workflow/SagaExt.kt b/temporal-kotlin/src/main/kotlin/io/temporal/workflow/SagaExt.kt
+deleted file mode 100644
+index 00df424..0000000
+--- a/temporal-kotlin/src/main/kotlin/io/temporal/workflow/SagaExt.kt
++++ /dev/null
+@@ -1,33 +0,0 @@
+-
+-package io.temporal.workflow
+-
+-import io.temporal.kotlin.TemporalDsl
+-
+-/**
+- * Builds an instance of [Saga].
+- *
+- * ```kotlin
+- * val saga = Saga {
+- *     // saga options
+- * }
+- * try {
+- *   val r = activity.foo()
+- *   saga.addCompensation { activity.cleanupFoo(arg2, r) }
+- *   val r2 = Async.function { activity.bar() }
+- *   r2.thenApply { r2result ->
+- *       saga.addCompensation { activity.cleanupBar(r2result) }
+- *   }
+- *   // ...
+- *   useR2(r2.get())
+- * } catch (Exception e) {
+- *    saga.compensate()
+- *    // Other error handling if needed.
+- * }
+- * ```
+- *
+- * @see Saga
+- * @see Saga.Options
+- */
+-inline fun Saga(options: @TemporalDsl Saga.Options.Builder.() -> Unit = {}): Saga {
+-  return Saga(Saga.Options.Builder().apply(options).build())
+-}
+diff --git a/temporal-kotlin/src/test/kotlin/io/temporal/activity/ActivityExecutionContextExtTest.kt b/temporal-kotlin/src/test/kotlin/io/temporal/activity/ActivityExecutionContextExtTest.kt
+deleted file mode 100644
+index 7647c3b..0000000
+--- a/temporal-kotlin/src/test/kotlin/io/temporal/activity/ActivityExecutionContextExtTest.kt
++++ /dev/null
+@@ -1,88 +0,0 @@
+-
+-package io.temporal.activity
+-
+-import io.temporal.client.WorkflowClientOptions
+-import io.temporal.client.newWorkflowStub
+-import io.temporal.common.converter.DefaultDataConverter
+-import io.temporal.common.converter.JacksonJsonPayloadConverter
+-import io.temporal.common.converter.KotlinObjectMapperFactory
+-import io.temporal.testing.internal.SDKTestWorkflowRule
+-import io.temporal.workflow.Workflow
+-import io.temporal.workflow.WorkflowInterface
+-import io.temporal.workflow.WorkflowMethod
+-import org.junit.Assert.assertEquals
+-import org.junit.Assert.assertNull
+-import org.junit.Rule
+-import org.junit.Test
+-import java.time.Duration
+-
+-class ActivityExecutionContextExtTest {
+-
+-  @Rule
+-  @JvmField
+-  var testWorkflowRule = SDKTestWorkflowRule.newBuilder()
+-    .setWorkflowTypes(TestWorkflowImpl::class.java)
+-    .setActivityImplementations(TestActivityForHeartbeatDetails())
+-    .setWorkflowClientOptions(
+-      WorkflowClientOptions {
+-        setDataConverter(DefaultDataConverter(JacksonJsonPayloadConverter(KotlinObjectMapperFactory.new())))
+-      }
+-    )
+-    .build()
+-
+-  @Test
+-  fun `getHeartbeatDetailsOrNull should correctly deserialize generic activity heartbeat details`() {
+-    val workflowStub = testWorkflowRule.workflowClient.newWorkflowStub<TestWorkflow> {
+-      setTaskQueue(testWorkflowRule.taskQueue)
+-    }
+-    workflowStub.run()
+-  }
+-
+-  @WorkflowInterface
+-  interface TestWorkflow {
+-    @WorkflowMethod
+-    fun run()
+-  }
+-
+-  class TestWorkflowImpl : TestWorkflow {
+-    override fun run() {
+-      val activityOptions = ActivityOptions {
+-        setStartToCloseTimeout(Duration.ofMinutes(1))
+-        setRetryOptions {
+-          setMaximumAttempts(2)
+-        }
+-      }
+-      val activity = Workflow.newActivityStub(TestActivity::class.java, activityOptions)
+-      activity.run()
+-    }
+-  }
+-
+-  @ActivityInterface
+-  interface TestActivity {
+-    fun run()
+-  }
+-
+-  class TestActivityForHeartbeatDetails : TestActivity {
+-
+-    override fun run() {
+-      val context = Activity.getExecutionContext()
+-      val heartbeatDetails = context.getHeartbeatDetailsOrNull<HeartbeatDetails<List<Long>>>()
+-      if (context.info.attempt == 1) {
+-        assertNull(heartbeatDetails)
+-        context.heartbeat(HEARTBEAT_DETAILS)
+-        throw RuntimeException()
+-      } else {
+-        assertEquals(HEARTBEAT_DETAILS, heartbeatDetails)
+-      }
+-    }
+-
+-    companion object {
+-      private val HEARTBEAT_DETAILS = HeartbeatDetails<List<Long>>("test", listOf(1, 2))
+-    }
+-  }
+-
+-  private data class HeartbeatDetails<T>(
+-    val id: String,
+-    val value: T
+-  )
+-}
+diff --git a/temporal-kotlin/src/test/kotlin/io/temporal/activity/ActivityOptionsExtTest.kt b/temporal-kotlin/src/test/kotlin/io/temporal/activity/ActivityOptionsExtTest.kt
+deleted file mode 100644
+index 713405f..0000000
+--- a/temporal-kotlin/src/test/kotlin/io/temporal/activity/ActivityOptionsExtTest.kt
++++ /dev/null
+@@ -1,93 +0,0 @@
+-
+-package io.temporal.activity
+-
+-import io.temporal.common.RetryOptions
+-import org.junit.Assert.assertEquals
+-import org.junit.Test
+-import java.time.Duration
+-
+-class ActivityOptionsExtTest {
+-
+-  @Test
+-  fun `ActivityOptions DSL should be equivalent to builder`() {
+-    val dslActivityOptions = ActivityOptions {
+-      setTaskQueue("TestQueue")
+-      setStartToCloseTimeout(Duration.ofMinutes(1))
+-      setScheduleToCloseTimeout(Duration.ofHours(1))
+-      setRetryOptions {
+-        setInitialInterval(Duration.ofMillis(100))
+-        setMaximumInterval(Duration.ofSeconds(1))
+-        setBackoffCoefficient(1.5)
+-      }
+-    }
+-
+-    val builderActivityOptions = ActivityOptions.newBuilder()
+-      .setTaskQueue("TestQueue")
+-      .setStartToCloseTimeout(Duration.ofMinutes(1))
+-      .setScheduleToCloseTimeout(Duration.ofHours(1))
+-      .setRetryOptions(
+-        RetryOptions.newBuilder()
+-          .setInitialInterval(Duration.ofMillis(100))
+-          .setMaximumInterval(Duration.ofSeconds(1))
+-          .setBackoffCoefficient(1.5)
+-          .build()
+-      )
+-      .build()
+-
+-    assertEquals(builderActivityOptions, dslActivityOptions)
+-  }
+-
+-  @Test
+-  fun `setRetryOptions DSL extension should work on ActivityOptions builder directly`() {
+-    val builder = ActivityOptions.newBuilder().setTaskQueue("TestQueue")
+-    builder.setRetryOptions {
+-      setInitialInterval(Duration.ofMillis(50))
+-      setMaximumAttempts(5)
+-    }
+-
+-    val expected = ActivityOptions.newBuilder()
+-      .setTaskQueue("TestQueue")
+-      .setRetryOptions(
+-        RetryOptions.newBuilder()
+-          .setInitialInterval(Duration.ofMillis(50))
+-          .setMaximumAttempts(5)
+-          .build()
+-      )
+-      .build()
+-
+-    assertEquals(expected, builder.build())
+-  }
+-
+-  @Test
+-  fun `ActivityOptions copy() DSL should merge override options`() {
+-    val sourceOptions = ActivityOptions {
+-      setTaskQueue("TestQueue")
+-      setStartToCloseTimeout(Duration.ofMinutes(1))
+-      setScheduleToCloseTimeout(Duration.ofHours(1))
+-      setRetryOptions {
+-        setInitialInterval(Duration.ofMillis(100))
+-        setMaximumInterval(Duration.ofSeconds(1))
+-        setBackoffCoefficient(1.5)
+-      }
+-    }
+-
+-    val overriddenOptions = sourceOptions.copy {
+-      setTaskQueue("NewQueue")
+-      setHeartbeatTimeout(Duration.ofSeconds(1))
+-    }
+-
+-    val expectedOptions = ActivityOptions {
+-      setTaskQueue("NewQueue")
+-      setStartToCloseTimeout(Duration.ofMinutes(1))
+-      setScheduleToCloseTimeout(Duration.ofHours(1))
+-      setHeartbeatTimeout(Duration.ofSeconds(1))
+-      setRetryOptions {
+-        setInitialInterval(Duration.ofMillis(100))
+-        setMaximumInterval(Duration.ofSeconds(1))
+-        setBackoffCoefficient(1.5)
+-      }
+-    }
+-
+-    assertEquals(expectedOptions, overriddenOptions)
+-  }
+-}
+diff --git a/temporal-kotlin/src/test/kotlin/io/temporal/activity/LocalActivityOptionsExtTest.kt b/temporal-kotlin/src/test/kotlin/io/temporal/activity/LocalActivityOptionsExtTest.kt
+deleted file mode 100644
+index 1a246cd..0000000
+--- a/temporal-kotlin/src/test/kotlin/io/temporal/activity/LocalActivityOptionsExtTest.kt
++++ /dev/null
+@@ -1,70 +0,0 @@
+-
+-package io.temporal.activity
+-
+-import io.temporal.common.RetryOptions
+-import org.junit.Assert.assertEquals
+-import org.junit.Test
+-import java.time.Duration
+-
+-class LocalActivityOptionsExtTest {
+-
+-  @Test
+-  fun `LocalActivityOptions DSL should be equivalent to builder`() {
+-    val dslActivityOptions = LocalActivityOptions {
+-      setStartToCloseTimeout(Duration.ofMinutes(1))
+-      setScheduleToCloseTimeout(Duration.ofMinutes(5))
+-      setRetryOptions {
+-        setInitialInterval(Duration.ofMillis(10))
+-        setMaximumInterval(Duration.ofMillis(500))
+-        setBackoffCoefficient(1.5)
+-        setMaximumAttempts(10)
+-      }
+-    }
+-
+-    val builderActivityOptions = LocalActivityOptions.newBuilder()
+-      .setStartToCloseTimeout(Duration.ofMinutes(1))
+-      .setScheduleToCloseTimeout(Duration.ofMinutes(5))
+-      .setRetryOptions(
+-        RetryOptions.newBuilder()
+-          .setInitialInterval(Duration.ofMillis(10))
+-          .setMaximumInterval(Duration.ofMillis(500))
+-          .setBackoffCoefficient(1.5)
+-          .setMaximumAttempts(10)
+-          .build()
+-      )
+-      .build()
+-
+-    assertEquals(builderActivityOptions, dslActivityOptions)
+-  }
+-
+-  @Test
+-  fun `LocalActivityOptions copy() DSL should merge override options`() {
+-    val sourceOptions = LocalActivityOptions {
+-      setStartToCloseTimeout(Duration.ofMinutes(1))
+-      setScheduleToCloseTimeout(Duration.ofHours(1))
+-      setRetryOptions {
+-        setInitialInterval(Duration.ofMillis(100))
+-        setMaximumInterval(Duration.ofSeconds(1))
+-        setBackoffCoefficient(1.5)
+-      }
+-    }
+-
+-    val overriddenOptions = sourceOptions.copy {
+-      setStartToCloseTimeout(Duration.ofSeconds(30))
+-      setDoNotIncludeArgumentsIntoMarker(true)
+-    }
+-
+-    val expectedOptions = LocalActivityOptions {
+-      setStartToCloseTimeout(Duration.ofSeconds(30))
+-      setScheduleToCloseTimeout(Duration.ofHours(1))
+-      setDoNotIncludeArgumentsIntoMarker(true)
+-      setRetryOptions {
+-        setInitialInterval(Duration.ofMillis(100))
+-        setMaximumInterval(Duration.ofSeconds(1))
+-        setBackoffCoefficient(1.5)
+-      }
+-    }
+-
+-    assertEquals(expectedOptions, overriddenOptions)
+-  }
+-}
+diff --git a/temporal-kotlin/src/test/kotlin/io/temporal/client/WorkflowClientExtTest.kt b/temporal-kotlin/src/test/kotlin/io/temporal/client/WorkflowClientExtTest.kt
+deleted file mode 100644
+index 3cb990b..0000000
+--- a/temporal-kotlin/src/test/kotlin/io/temporal/client/WorkflowClientExtTest.kt
++++ /dev/null
+@@ -1,80 +0,0 @@
+-
+-package io.temporal.client
+-
+-import io.temporal.common.converter.DefaultDataConverter
+-import io.temporal.common.converter.JacksonJsonPayloadConverter
+-import io.temporal.common.converter.KotlinObjectMapperFactory
+-import io.temporal.testing.internal.SDKTestWorkflowRule
+-import io.temporal.workflow.SignalMethod
+-import io.temporal.workflow.Workflow
+-import io.temporal.workflow.WorkflowInterface
+-import io.temporal.workflow.WorkflowMethod
+-import org.junit.Assert
+-import org.junit.Rule
+-import org.junit.Test
+-import java.time.Duration
+-
+-class WorkflowClientExtTest {
+-
+-  @Rule
+-  @JvmField
+-  val testWorkflowRule = SDKTestWorkflowRule.newBuilder()
+-    .setWorkflowTypes(TestWorkflowImpl::class.java)
+-    .setWorkflowClientOptions(
+-      WorkflowClientOptions {
+-        setDataConverter(DefaultDataConverter(JacksonJsonPayloadConverter(KotlinObjectMapperFactory.new())))
+-      }
+-    )
+-    .build()
+-
+-  @Test
+-  fun `signalWithStart extension should work the same as the original method`() {
+-    val workflowClient = testWorkflowRule.workflowClient
+-
+-    val typedStub = workflowClient.newWorkflowStub<TestWorkflow> {
+-      setWorkflowId("1")
+-      setTaskQueue(testWorkflowRule.taskQueue)
+-    }
+-    workflowClient.signalWithStart {
+-      add { typedStub.start(Duration.ofSeconds(3)) }
+-      add { typedStub.collectString("v1") }
+-    }
+-
+-    testWorkflowRule.testEnvironment.sleep(Duration.ofSeconds(1))
+-
+-    val typedStub2 = workflowClient.newWorkflowStub<TestWorkflow> {
+-      setWorkflowId("1")
+-      setTaskQueue(testWorkflowRule.taskQueue)
+-    }
+-    workflowClient.signalWithStart {
+-      add { typedStub2.start(Duration.ofSeconds(5)) }
+-      add { typedStub2.collectString("v2") }
+-    }
+-
+-    val untypedStub = WorkflowStub.fromTyped(typedStub)
+-
+-    Assert.assertEquals(listOf("v1", "v2"), untypedStub.getResult<List<String>>())
+-  }
+-
+-  @WorkflowInterface
+-  interface TestWorkflow {
+-    @WorkflowMethod
+-    fun start(waitDuration: Duration): List<String>
+-
+-    @SignalMethod
+-    fun collectString(arg: String)
+-  }
+-
+-  class TestWorkflowImpl : TestWorkflow {
+-    private val strings = mutableListOf<String>()
+-
+-    override fun start(waitDuration: Duration): List<String> {
+-      Workflow.sleep(waitDuration)
+-      return strings
+-    }
+-
+-    override fun collectString(arg: String) {
+-      strings += arg
+-    }
+-  }
+-}
+diff --git a/temporal-kotlin/src/test/kotlin/io/temporal/client/WorkflowClientOptionsExtTest.kt b/temporal-kotlin/src/test/kotlin/io/temporal/client/WorkflowClientOptionsExtTest.kt
+deleted file mode 100644
+index 047d93f..0000000
+--- a/temporal-kotlin/src/test/kotlin/io/temporal/client/WorkflowClientOptionsExtTest.kt
++++ /dev/null
+@@ -1,44 +0,0 @@
+-
+-package io.temporal.client
+-
+-import org.junit.Assert.assertEquals
+-import org.junit.Test
+-
+-class WorkflowClientOptionsExtTest {
+-
+-  @Test
+-  fun `WorkflowClientOptions DSL should be equivalent to builder`() {
+-    val dslOptions = WorkflowClientOptions {
+-      setNamespace("test")
+-      setBinaryChecksum("binary1")
+-    }
+-
+-    val builderOptions = WorkflowClientOptions.newBuilder()
+-      .setNamespace("test")
+-      .setBinaryChecksum("binary1")
+-      .build()
+-
+-    assertEquals(builderOptions, dslOptions)
+-  }
+-
+-  @Test
+-  fun `WorkflowClientOptions copy() DSL should merge override options`() {
+-    val sourceOptions = WorkflowClientOptions {
+-      setNamespace("test")
+-      setBinaryChecksum("binary1")
+-    }
+-
+-    val overriddenOptions = sourceOptions.copy {
+-      setIdentity("id")
+-      setBinaryChecksum("binary2")
+-    }
+-
+-    val expectedOptions = WorkflowClientOptions {
+-      setNamespace("test")
+-      setIdentity("id")
+-      setBinaryChecksum("binary2")
+-    }
+-
+-    assertEquals(expectedOptions, overriddenOptions)
+-  }
+-}
+diff --git a/temporal-kotlin/src/test/kotlin/io/temporal/client/WorkflowOptionsExtTest.kt b/temporal-kotlin/src/test/kotlin/io/temporal/client/WorkflowOptionsExtTest.kt
+deleted file mode 100644
+index 2bdaf78..0000000
+--- a/temporal-kotlin/src/test/kotlin/io/temporal/client/WorkflowOptionsExtTest.kt
++++ /dev/null
+@@ -1,94 +0,0 @@
+-
+-package io.temporal.client
+-
+-import io.temporal.api.enums.v1.WorkflowIdReusePolicy
+-import io.temporal.common.RetryOptions
+-import org.junit.Assert.assertEquals
+-import org.junit.Test
+-import java.time.Duration
+-
+-class WorkflowOptionsExtTest {
+-
+-  @Test
+-  fun `WorkflowOptions DSL should be equivalent to builder`() {
+-    val dslOptions = WorkflowOptions {
+-      setWorkflowId("ID1")
+-      setTaskQueue("TestQueue")
+-      setWorkflowExecutionTimeout(Duration.ofDays(30))
+-      setRetryOptions {
+-        setInitialInterval(Duration.ofMillis(100))
+-        setMaximumInterval(Duration.ofSeconds(1))
+-        setBackoffCoefficient(1.5)
+-      }
+-    }
+-
+-    val builderOptions = WorkflowOptions.newBuilder()
+-      .setWorkflowId("ID1")
+-      .setTaskQueue("TestQueue")
+-      .setWorkflowExecutionTimeout(Duration.ofDays(30))
+-      .setRetryOptions(
+-        RetryOptions.newBuilder()
+-          .setInitialInterval(Duration.ofMillis(100))
+-          .setMaximumInterval(Duration.ofSeconds(1))
+-          .setBackoffCoefficient(1.5)
+-          .build()
+-      )
+-      .build()
+-
+-    assertEquals(builderOptions, dslOptions)
+-  }
+-
+-  @Test
+-  fun `setRetryOptions DSL extension should work on WorkflowOptions builder directly`() {
+-    val builder = WorkflowOptions.newBuilder().setTaskQueue("TestQueue")
+-    builder.setRetryOptions {
+-      setInitialInterval(Duration.ofMillis(50))
+-      setMaximumAttempts(5)
+-    }
+-
+-    val expected = WorkflowOptions.newBuilder()
+-      .setTaskQueue("TestQueue")
+-      .setRetryOptions(
+-        RetryOptions.newBuilder()
+-          .setInitialInterval(Duration.ofMillis(50))
+-          .setMaximumAttempts(5)
+-          .build()
+-      )
+-      .build()
+-
+-    assertEquals(expected, builder.build())
+-  }
+-
+-  @Test
+-  fun `WorkflowOptions copy() DSL should merge override options`() {
+-    val sourceOptions = WorkflowOptions {
+-      setWorkflowId("ID1")
+-      setTaskQueue("TestQueue")
+-      setWorkflowExecutionTimeout(Duration.ofDays(30))
+-      setRetryOptions {
+-        setInitialInterval(Duration.ofMillis(100))
+-        setMaximumInterval(Duration.ofSeconds(1))
+-        setBackoffCoefficient(1.5)
+-      }
+-    }
+-
+-    val overriddenOptions = sourceOptions.copy {
+-      setWorkflowId("ID2")
+-      setWorkflowIdReusePolicy(WorkflowIdReusePolicy.WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE_FAILED_ONLY)
+-    }
+-
+-    val expectedOptions = WorkflowOptions {
+-      setWorkflowId("ID2")
+-      setTaskQueue("TestQueue")
+-      setWorkflowExecutionTimeout(Duration.ofDays(30))
+-      setWorkflowIdReusePolicy(WorkflowIdReusePolicy.WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE_FAILED_ONLY)
+-      setRetryOptions {
+-        setInitialInterval(Duration.ofMillis(100))
+-        setMaximumInterval(Duration.ofSeconds(1))
+-        setBackoffCoefficient(1.5)
+-      }
+-    }
+-
+-    assertEquals(expectedOptions, overriddenOptions)
+-  }
+-}
+diff --git a/temporal-kotlin/src/test/kotlin/io/temporal/client/WorkflowStubExtTest.kt b/temporal-kotlin/src/test/kotlin/io/temporal/client/WorkflowStubExtTest.kt
+deleted file mode 100644
+index 1b6d095..0000000
+--- a/temporal-kotlin/src/test/kotlin/io/temporal/client/WorkflowStubExtTest.kt
++++ /dev/null
+@@ -1,57 +0,0 @@
+-package io.temporal.client
+-
+-import io.temporal.common.converter.DefaultDataConverter
+-import io.temporal.common.converter.JacksonJsonPayloadConverter
+-import io.temporal.common.converter.KotlinObjectMapperFactory
+-import io.temporal.testing.internal.SDKTestWorkflowRule
+-import io.temporal.workflow.WorkflowInterface
+-import io.temporal.workflow.WorkflowMethod
+-import org.junit.Assert.assertEquals
+-import org.junit.Rule
+-import org.junit.Test
+-
+-class WorkflowStubExtTest {
+-
+-  @Rule
+-  @JvmField
+-  val testWorkflowRule: SDKTestWorkflowRule = SDKTestWorkflowRule.newBuilder()
+-    .setWorkflowTypes(TestWorkflowImpl::class.java)
+-    .setWorkflowClientOptions(
+-      WorkflowClientOptions {
+-        setDataConverter(DefaultDataConverter(JacksonJsonPayloadConverter(KotlinObjectMapperFactory.new())))
+-      }
+-    )
+-    .build()
+-
+-  @WorkflowInterface
+-  interface TestWorkflow {
+-    @WorkflowMethod
+-    fun execute(input: String): String
+-  }
+-
+-  class TestWorkflowImpl : TestWorkflow {
+-    override fun execute(input: String) = "result:$input"
+-  }
+-
+-  @Test
+-  fun `getResult reified extension should return typed result`() {
+-    val client = testWorkflowRule.workflowClient
+-    val stub = client.newUntypedWorkflowStub(
+-      "TestWorkflow",
+-      WorkflowOptions { setTaskQueue(testWorkflowRule.taskQueue) }
+-    )
+-    stub.start("hello")
+-    assertEquals("result:hello", stub.getResult<String>())
+-  }
+-
+-  @Test
+-  fun `getResultAsync reified extension should return typed result via CompletableFuture`() {
+-    val client = testWorkflowRule.workflowClient
+-    val stub = client.newUntypedWorkflowStub(
+-      "TestWorkflow",
+-      WorkflowOptions { setTaskQueue(testWorkflowRule.taskQueue) }
+-    )
+-    stub.start("async")
+-    assertEquals("result:async", stub.getResultAsync<String>().get())
+-  }
+-}
+diff --git a/temporal-kotlin/src/test/kotlin/io/temporal/common/RetryOptionsExtTest.kt b/temporal-kotlin/src/test/kotlin/io/temporal/common/RetryOptionsExtTest.kt
+deleted file mode 100644
+index 71d6bb2..0000000
+--- a/temporal-kotlin/src/test/kotlin/io/temporal/common/RetryOptionsExtTest.kt
++++ /dev/null
+@@ -1,54 +0,0 @@
+-
+-package io.temporal.common
+-
+-import org.junit.Assert.assertEquals
+-import org.junit.Test
+-import java.time.Duration
+-
+-class RetryOptionsExtTest {
+-
+-  @Test
+-  fun `RetryOptions() DSL should be equivalent to builder`() {
+-    val dslRetryOptions = RetryOptions {
+-      setInitialInterval(Duration.ofMillis(100))
+-      setMaximumInterval(Duration.ofSeconds(1))
+-      setBackoffCoefficient(1.5)
+-      setMaximumAttempts(5)
+-    }
+-
+-    val builderRetryOptions = RetryOptions.newBuilder()
+-      .setInitialInterval(Duration.ofMillis(100))
+-      .setMaximumInterval(Duration.ofSeconds(1))
+-      .setBackoffCoefficient(1.5)
+-      .setMaximumAttempts(5)
+-      .build()
+-
+-    assertEquals(builderRetryOptions, dslRetryOptions)
+-  }
+-
+-  @Test
+-  fun `RetryOptions copy() DSL should merge override options`() {
+-    val sourceOptions = RetryOptions {
+-      setInitialInterval(Duration.ofMillis(100))
+-      setMaximumInterval(Duration.ofSeconds(1))
+-      setBackoffCoefficient(1.5)
+-      setMaximumAttempts(5)
+-    }
+-
+-    val overriddenOptions = sourceOptions.copy {
+-      setInitialInterval(Duration.ofMillis(10))
+-      setMaximumAttempts(10)
+-      setDoNotRetry("some-error")
+-    }
+-
+-    val expectedOptions = RetryOptions {
+-      setInitialInterval(Duration.ofMillis(10))
+-      setMaximumInterval(Duration.ofSeconds(1))
+-      setBackoffCoefficient(1.5)
+-      setMaximumAttempts(10)
+-      setDoNotRetry("some-error")
+-    }
+-
+-    assertEquals(expectedOptions, overriddenOptions)
+-  }
+-}
+diff --git a/temporal-kotlin/src/test/kotlin/io/temporal/common/converter/DataConverterExtTest.kt b/temporal-kotlin/src/test/kotlin/io/temporal/common/converter/DataConverterExtTest.kt
+deleted file mode 100644
+index 614e6f4..0000000
+--- a/temporal-kotlin/src/test/kotlin/io/temporal/common/converter/DataConverterExtTest.kt
++++ /dev/null
+@@ -1,46 +0,0 @@
+-
+-package io.temporal.common.converter
+-
+-import org.junit.Assert.assertEquals
+-import org.junit.Assert.assertNotNull
+-import org.junit.Test
+-import java.util.UUID
+-
+-class DataConverterExtTest {
+-
+-  private val dataConverter = DefaultDataConverter.STANDARD_INSTANCE
+-
+-  @Test
+-  fun `fromPayload method should resolve generic parameters`() {
+-    val initialValue: Map<String, List<Int>> = mapOf(
+-      "key1" to listOf(1, 2),
+-      "key2" to listOf(42),
+-      "key3" to emptyList()
+-    )
+-
+-    val payload = dataConverter.toPayloadOrNull(initialValue)
+-    assertNotNull(payload)
+-
+-    val convertedValue: Map<String, List<Int>>? = dataConverter.fromPayload(payload!!)
+-    assertEquals(initialValue, convertedValue)
+-  }
+-
+-  @Test
+-  fun `fromPayloads method should resolve generic parameters`() {
+-    val value0: Int? = null
+-    val value1: Map<String, List<Int>> = mapOf(
+-      "key1" to listOf(1, 2),
+-      "key2" to listOf(42),
+-      "key3" to emptyList()
+-    )
+-    val value2: UUID = UUID.fromString("73d2b9f3-c2ee-4920-b737-053c6a9dac64")
+-    val value3: List<Long> = listOf(1, 2, 3, 4, 5)
+-
+-    val payloads = dataConverter.toPayloadsOrNull(value0, value1, value2, value3)
+-
+-    assertEquals(value0, dataConverter.fromPayloads<Int?>(0, payloads))
+-    assertEquals(value1, dataConverter.fromPayloads<Map<String, List<Int>>>(1, payloads))
+-    assertEquals(value2, dataConverter.fromPayloads<UUID>(2, payloads))
+-    assertEquals(value3, dataConverter.fromPayloads<List<Long>>(3, payloads))
+-  }
+-}
+diff --git a/temporal-kotlin/src/test/kotlin/io/temporal/common/metadata/ActivityNameTest.kt b/temporal-kotlin/src/test/kotlin/io/temporal/common/metadata/ActivityNameTest.kt
+deleted file mode 100644
+index 670b0a9..0000000
+--- a/temporal-kotlin/src/test/kotlin/io/temporal/common/metadata/ActivityNameTest.kt
++++ /dev/null
+@@ -1,56 +0,0 @@
+-
+-package io.temporal.common.metadata
+-
+-import io.temporal.activity.ActivityInterface
+-import io.temporal.activity.ActivityMethod
+-import org.junit.Assert.assertEquals
+-import org.junit.Test
+-
+-class ActivityNameTest {
+-
+-  @Test
+-  fun `should resolve simple activity name`() {
+-    assertEquals("SomeActivityMethod", activityName(Activity1::someActivityMethod))
+-  }
+-
+-  @Test
+-  fun `should resolve activity name override`() {
+-    assertEquals("OverriddenActivityMethod", activityName(Activity2::someActivityMethod))
+-  }
+-
+-  @Test
+-  fun `should resolve prefixed activity name`() {
+-    assertEquals("Activity3_SomeActivityMethod", activityName(Activity3::someActivityMethod))
+-  }
+-
+-  @Test(expected = IllegalArgumentException::class)
+-  fun `should fail if not provided with a method reference`() {
+-    activityName(::String)
+-  }
+-
+-  @Test(expected = IllegalArgumentException::class)
+-  fun `should fail if not provided with an activity interface`() {
+-    activityName(NotAnActivity::aMethod)
+-  }
+-
+-  @ActivityInterface
+-  interface Activity1 {
+-    fun someActivityMethod()
+-  }
+-
+-  @ActivityInterface
+-  interface Activity2 {
+-    @ActivityMethod(name = "OverriddenActivityMethod")
+-    fun someActivityMethod(param: String)
+-  }
+-
+-  @ActivityInterface(namePrefix = "Activity3_")
+-  interface Activity3 {
+-    @ActivityMethod
+-    fun someActivityMethod(): Long
+-  }
+-
+-  abstract class NotAnActivity {
+-    abstract fun aMethod()
+-  }
+-}
+diff --git a/temporal-kotlin/src/test/kotlin/io/temporal/common/metadata/WorkflowMethodNameTest.kt b/temporal-kotlin/src/test/kotlin/io/temporal/common/metadata/WorkflowMethodNameTest.kt
+deleted file mode 100644
+index 8bf3f7b..0000000
+--- a/temporal-kotlin/src/test/kotlin/io/temporal/common/metadata/WorkflowMethodNameTest.kt
++++ /dev/null
+@@ -1,85 +0,0 @@
+-
+-package io.temporal.common.metadata
+-
+-import io.temporal.workflow.QueryMethod
+-import io.temporal.workflow.SignalMethod
+-import io.temporal.workflow.WorkflowInterface
+-import io.temporal.workflow.WorkflowMethod
+-import org.junit.Assert.assertEquals
+-import org.junit.Test
+-
+-class WorkflowMethodNameTest {
+-
+-  @Test
+-  fun `workflowSignalName should resolve simple workflow signal name`() {
+-    assertEquals("signal1", workflowSignalName(Workflow1::signal1))
+-  }
+-
+-  @Test
+-  fun `workflowSignalName should resolve workflow signal name override`() {
+-    assertEquals("customSignalName", workflowSignalName(Workflow1::signal2))
+-  }
+-
+-  @Test(expected = IllegalArgumentException::class)
+-  fun `workflowSignalName should fail if provided with query method instead of signal method`() {
+-    workflowSignalName(Workflow1::query1)
+-  }
+-
+-  @Test(expected = IllegalArgumentException::class)
+-  fun `workflowSignalName should fail if used with non-workflow method`() {
+-    workflowSignalName(NotAWorkflow::aMethod)
+-  }
+-
+-  @Test(expected = IllegalArgumentException::class)
+-  fun `workflowSignalName should fail if not provided with a method reference`() {
+-    workflowSignalName(::String)
+-  }
+-
+-  @Test
+-  fun `workflowQueryType should resolve simple workflow query type`() {
+-    assertEquals("query1", workflowQueryType(Workflow1::query1))
+-  }
+-
+-  @Test
+-  fun `workflowQueryType should resolve workflow query type override`() {
+-    assertEquals("customQueryType", workflowQueryType(Workflow1::query2))
+-  }
+-
+-  @Test(expected = IllegalArgumentException::class)
+-  fun `workflowQueryType should fail if provided with signal method instead of query method`() {
+-    workflowQueryType(Workflow1::signal1)
+-  }
+-
+-  @Test(expected = IllegalArgumentException::class)
+-  fun `workflowQueryType should fail if used with non-workflow method`() {
+-    workflowQueryType(NotAWorkflow::aMethod)
+-  }
+-
+-  @Test(expected = IllegalArgumentException::class)
+-  fun `workflowQueryType should fail if not provided with a method reference`() {
+-    workflowQueryType(::String)
+-  }
+-
+-  @WorkflowInterface
+-  interface Workflow1 {
+-
+-    @WorkflowMethod
+-    fun someWorkflowMethod()
+-
+-    @SignalMethod
+-    fun signal1()
+-
+-    @SignalMethod(name = "customSignalName")
+-    fun signal2()
+-
+-    @QueryMethod
+-    fun query1(): Int
+-
+-    @QueryMethod(name = "customQueryType")
+-    fun query2(): Long
+-  }
+-
+-  abstract class NotAWorkflow {
+-    abstract fun aMethod()
+-  }
+-}
+diff --git a/temporal-kotlin/src/test/kotlin/io/temporal/common/metadata/WorkflowNameTest.kt b/temporal-kotlin/src/test/kotlin/io/temporal/common/metadata/WorkflowNameTest.kt
+deleted file mode 100644
+index b1495ad..0000000
+--- a/temporal-kotlin/src/test/kotlin/io/temporal/common/metadata/WorkflowNameTest.kt
++++ /dev/null
+@@ -1,41 +0,0 @@
+-
+-package io.temporal.common.metadata
+-
+-import io.temporal.workflow.WorkflowInterface
+-import io.temporal.workflow.WorkflowMethod
+-import org.junit.Assert.assertEquals
+-import org.junit.Test
+-
+-class WorkflowNameTest {
+-
+-  @Test
+-  fun `should resolve simple workflow name`() {
+-    assertEquals("Workflow1", workflowName(Workflow1::class.java))
+-  }
+-
+-  @Test
+-  fun `should resolve workflow name override`() {
+-    assertEquals("OverriddenWorkflowMethod", workflowName<Workflow2>())
+-  }
+-
+-  @Test(expected = IllegalArgumentException::class)
+-  fun `should fail if not provided with a workflow interface`() {
+-    workflowName<NotAWorkflow>()
+-  }
+-
+-  @WorkflowInterface
+-  interface Workflow1 {
+-    @WorkflowMethod
+-    fun someWorkflowMethod()
+-  }
+-
+-  @WorkflowInterface
+-  interface Workflow2 {
+-    @WorkflowMethod(name = "OverriddenWorkflowMethod")
+-    fun someWorkflowMethod(param: String)
+-  }
+-
+-  abstract class NotAWorkflow {
+-    abstract fun aMethod()
+-  }
+-}
+diff --git a/temporal-kotlin/src/test/kotlin/io/temporal/nexus/NexusOperationOptionsExtTest.kt b/temporal-kotlin/src/test/kotlin/io/temporal/nexus/NexusOperationOptionsExtTest.kt
+deleted file mode 100644
+index 6a85fa4..0000000
+--- a/temporal-kotlin/src/test/kotlin/io/temporal/nexus/NexusOperationOptionsExtTest.kt
++++ /dev/null
+@@ -1,23 +0,0 @@
+-
+-package io.temporal.nexus
+-
+-import io.temporal.workflow.NexusOperationOptions
+-import org.junit.Assert.assertEquals
+-import org.junit.Test
+-import java.time.Duration
+-
+-class NexusOperationOptionsExtTest {
+-
+-  @Test
+-  fun `OperationOptions DSL should be equivalent to builder`() {
+-    val dslOperationOptions = NexusOperationOptions {
+-      setScheduleToCloseTimeout(Duration.ofMinutes(1))
+-    }
+-
+-    val builderOperationOptions = NexusOperationOptions.newBuilder()
+-      .setScheduleToCloseTimeout(Duration.ofMinutes(1))
+-      .build()
+-
+-    assertEquals(builderOperationOptions, dslOperationOptions)
+-  }
+-}
+diff --git a/temporal-kotlin/src/test/kotlin/io/temporal/nexus/NexusServiceOptionsExtTest.kt b/temporal-kotlin/src/test/kotlin/io/temporal/nexus/NexusServiceOptionsExtTest.kt
+deleted file mode 100644
+index 0c29366..0000000
+--- a/temporal-kotlin/src/test/kotlin/io/temporal/nexus/NexusServiceOptionsExtTest.kt
++++ /dev/null
+@@ -1,48 +0,0 @@
+-
+-package io.temporal.nexus
+-
+-import io.temporal.workflow.NexusOperationOptions
+-import io.temporal.workflow.NexusServiceOptions
+-import org.junit.Assert.assertEquals
+-import org.junit.Test
+-import java.time.Duration
+-
+-class NexusServiceOptionsExtTest {
+-
+-  @Test
+-  fun `ServiceOptions DSL should be equivalent to builder`() {
+-    val dslServiceOptions = NexusServiceOptions {
+-      setEndpoint("TestEndpoint")
+-      setOperationOptions(
+-        NexusOperationOptions {
+-          setScheduleToCloseTimeout(Duration.ofMinutes(1))
+-        }
+-      )
+-      setOperationMethodOptions(
+-        mapOf(
+-          "test" to NexusOperationOptions {
+-            setScheduleToCloseTimeout(Duration.ofMinutes(2))
+-          }
+-        )
+-      )
+-    }
+-
+-    val builderServiceOptions = NexusServiceOptions.newBuilder()
+-      .setEndpoint("TestEndpoint")
+-      .setOperationOptions(
+-        NexusOperationOptions.newBuilder()
+-          .setScheduleToCloseTimeout(Duration.ofMinutes(1))
+-          .build()
+-      )
+-      .setOperationMethodOptions(
+-        mapOf(
+-          "test" to NexusOperationOptions.newBuilder()
+-            .setScheduleToCloseTimeout(Duration.ofMinutes(2))
+-            .build()
+-        )
+-      )
+-      .build()
+-
+-    assertEquals(builderServiceOptions, dslServiceOptions)
+-  }
+-}
+diff --git a/temporal-kotlin/src/test/kotlin/io/temporal/serviceclient/RpcRetryOptionsExtTest.kt b/temporal-kotlin/src/test/kotlin/io/temporal/serviceclient/RpcRetryOptionsExtTest.kt
+deleted file mode 100644
+index c2db4e6..0000000
+--- a/temporal-kotlin/src/test/kotlin/io/temporal/serviceclient/RpcRetryOptionsExtTest.kt
++++ /dev/null
+@@ -1,51 +0,0 @@
+-package io.temporal.serviceclient
+-
+-import org.junit.Assert.assertEquals
+-import org.junit.Test
+-import java.time.Duration
+-
+-class RpcRetryOptionsExtTest {
+-
+-  @Test
+-  fun `RpcRetryOptions DSL should be equivalent to builder`() {
+-    val dslOptions = RpcRetryOptions {
+-      setInitialInterval(Duration.ofMillis(100))
+-      setMaximumInterval(Duration.ofSeconds(1))
+-      setBackoffCoefficient(1.5)
+-      setMaximumAttempts(5)
+-    }
+-
+-    val builderOptions = RpcRetryOptions.newBuilder()
+-      .setInitialInterval(Duration.ofMillis(100))
+-      .setMaximumInterval(Duration.ofSeconds(1))
+-      .setBackoffCoefficient(1.5)
+-      .setMaximumAttempts(5)
+-      .build()
+-
+-    assertEquals(builderOptions, dslOptions)
+-  }
+-
+-  @Test
+-  fun `RpcRetryOptions copy() DSL should merge override options`() {
+-    val sourceOptions = RpcRetryOptions {
+-      setInitialInterval(Duration.ofMillis(100))
+-      setMaximumInterval(Duration.ofSeconds(1))
+-      setBackoffCoefficient(1.5)
+-      setMaximumAttempts(5)
+-    }
+-
+-    val overriddenOptions = sourceOptions.copy {
+-      setInitialInterval(Duration.ofMillis(10))
+-      setMaximumAttempts(10)
+-    }
+-
+-    val expectedOptions = RpcRetryOptions {
+-      setInitialInterval(Duration.ofMillis(10))
+-      setMaximumInterval(Duration.ofSeconds(1))
+-      setBackoffCoefficient(1.5)
+-      setMaximumAttempts(10)
+-    }
+-
+-    assertEquals(expectedOptions, overriddenOptions)
+-  }
+-}
+diff --git a/temporal-kotlin/src/test/kotlin/io/temporal/worker/WorkerFactoryOptionsExtTest.kt b/temporal-kotlin/src/test/kotlin/io/temporal/worker/WorkerFactoryOptionsExtTest.kt
+deleted file mode 100644
+index e0d678d..0000000
+--- a/temporal-kotlin/src/test/kotlin/io/temporal/worker/WorkerFactoryOptionsExtTest.kt
++++ /dev/null
+@@ -1,33 +0,0 @@
+-package io.temporal.worker
+-
+-import org.junit.Assert.assertEquals
+-import org.junit.Test
+-
+-class WorkerFactoryOptionsExtTest {
+-
+-  @Test
+-  fun `WorkerFactoryOptions DSL should set fields correctly`() {
+-    val options = WorkerFactoryOptions {
+-      setWorkflowCacheSize(800)
+-      setMaxWorkflowThreadCount(400)
+-    }
+-
+-    assertEquals(800, options.workflowCacheSize)
+-    assertEquals(400, options.maxWorkflowThreadCount)
+-  }
+-
+-  @Test
+-  fun `WorkerFactoryOptions copy() DSL should override specified fields and preserve others`() {
+-    val sourceOptions = WorkerFactoryOptions {
+-      setWorkflowCacheSize(800)
+-      setMaxWorkflowThreadCount(400)
+-    }
+-
+-    val overriddenOptions = sourceOptions.copy {
+-      setWorkflowCacheSize(1600)
+-    }
+-
+-    assertEquals(1600, overriddenOptions.workflowCacheSize)
+-    assertEquals(400, overriddenOptions.maxWorkflowThreadCount)
+-  }
+-}
+diff --git a/temporal-kotlin/src/test/kotlin/io/temporal/worker/WorkerOptionsExtTest.kt b/temporal-kotlin/src/test/kotlin/io/temporal/worker/WorkerOptionsExtTest.kt
+deleted file mode 100644
+index a62cfad..0000000
+--- a/temporal-kotlin/src/test/kotlin/io/temporal/worker/WorkerOptionsExtTest.kt
++++ /dev/null
+@@ -1,41 +0,0 @@
+-package io.temporal.worker
+-
+-import org.junit.Assert.assertEquals
+-import org.junit.Test
+-
+-class WorkerOptionsExtTest {
+-
+-  @Test
+-  fun `WorkerOptions DSL should be equivalent to builder`() {
+-    val dslOptions = WorkerOptions {
+-      setMaxConcurrentActivityExecutionSize(10)
+-      setMaxConcurrentWorkflowTaskExecutionSize(5)
+-    }
+-
+-    val builderOptions = WorkerOptions.newBuilder()
+-      .setMaxConcurrentActivityExecutionSize(10)
+-      .setMaxConcurrentWorkflowTaskExecutionSize(5)
+-      .build()
+-
+-    assertEquals(builderOptions, dslOptions)
+-  }
+-
+-  @Test
+-  fun `WorkerOptions copy() DSL should merge override options`() {
+-    val sourceOptions = WorkerOptions {
+-      setMaxConcurrentActivityExecutionSize(10)
+-      setMaxConcurrentWorkflowTaskExecutionSize(5)
+-    }
+-
+-    val overriddenOptions = sourceOptions.copy {
+-      setMaxConcurrentActivityExecutionSize(20)
+-    }
+-
+-    val expectedOptions = WorkerOptions {
+-      setMaxConcurrentActivityExecutionSize(20)
+-      setMaxConcurrentWorkflowTaskExecutionSize(5)
+-    }
+-
+-    assertEquals(expectedOptions, overriddenOptions)
+-  }
+-}
+diff --git a/temporal-kotlin/src/test/kotlin/io/temporal/worker/WorkflowImplementationOptionsExtTest.kt b/temporal-kotlin/src/test/kotlin/io/temporal/worker/WorkflowImplementationOptionsExtTest.kt
+deleted file mode 100644
+index 86730e1..0000000
+--- a/temporal-kotlin/src/test/kotlin/io/temporal/worker/WorkflowImplementationOptionsExtTest.kt
++++ /dev/null
+@@ -1,49 +0,0 @@
+-package io.temporal.worker
+-
+-import io.temporal.activity.ActivityOptions
+-import org.junit.Assert.assertEquals
+-import org.junit.Test
+-import java.time.Duration
+-
+-class WorkflowImplementationOptionsExtTest {
+-
+-  @Test
+-  fun `WorkflowImplementationOptions DSL should be equivalent to builder`() {
+-    val dslOptions = WorkflowImplementationOptions {
+-      setDefaultActivityOptions(
+-        ActivityOptions {
+-          setStartToCloseTimeout(Duration.ofSeconds(10))
+-        }
+-      )
+-    }
+-
+-    val builderOptions = WorkflowImplementationOptions.newBuilder()
+-      .setDefaultActivityOptions(
+-        ActivityOptions.newBuilder()
+-          .setStartToCloseTimeout(Duration.ofSeconds(10))
+-          .build()
+-      )
+-      .build()
+-
+-    assertEquals(builderOptions, dslOptions)
+-  }
+-
+-  @Test
+-  fun `setActivityOptions vararg pairs DSL should be equivalent to map builder`() {
+-    val activityOptions1 = ActivityOptions { setStartToCloseTimeout(Duration.ofSeconds(5)) }
+-    val activityOptions2 = ActivityOptions { setStartToCloseTimeout(Duration.ofSeconds(10)) }
+-
+-    val dslOptions = WorkflowImplementationOptions {
+-      setActivityOptions(
+-        "activity1" to activityOptions1,
+-        "activity2" to activityOptions2
+-      )
+-    }
+-
+-    val builderOptions = WorkflowImplementationOptions.newBuilder()
+-      .setActivityOptions(mapOf("activity1" to activityOptions1, "activity2" to activityOptions2))
+-      .build()
+-
+-    assertEquals(builderOptions, dslOptions)
+-  }
+-}
+diff --git a/temporal-kotlin/src/test/kotlin/io/temporal/workflow/ChildWorkflowOptionsExtTest.kt b/temporal-kotlin/src/test/kotlin/io/temporal/workflow/ChildWorkflowOptionsExtTest.kt
+deleted file mode 100644
+index 019fd8c..0000000
+--- a/temporal-kotlin/src/test/kotlin/io/temporal/workflow/ChildWorkflowOptionsExtTest.kt
++++ /dev/null
+@@ -1,74 +0,0 @@
+-package io.temporal.workflow
+-
+-import io.temporal.common.RetryOptions
+-import org.junit.Assert.assertEquals
+-import org.junit.Test
+-import java.time.Duration
+-
+-class ChildWorkflowOptionsExtTest {
+-
+-  @Test
+-  fun `ChildWorkflowOptions DSL should be equivalent to builder`() {
+-    val dslOptions = ChildWorkflowOptions {
+-      setTaskQueue("TestQueue")
+-      setWorkflowRunTimeout(Duration.ofMinutes(5))
+-      setRetryOptions {
+-        setInitialInterval(Duration.ofMillis(100))
+-        setMaximumAttempts(3)
+-      }
+-    }
+-
+-    val builderOptions = ChildWorkflowOptions.newBuilder()
+-      .setTaskQueue("TestQueue")
+-      .setWorkflowRunTimeout(Duration.ofMinutes(5))
+-      .setRetryOptions(
+-        RetryOptions.newBuilder()
+-          .setInitialInterval(Duration.ofMillis(100))
+-          .setMaximumAttempts(3)
+-          .build()
+-      )
+-      .build()
+-
+-    assertEquals(builderOptions, dslOptions)
+-  }
+-
+-  @Test
+-  fun `setRetryOptions DSL extension should work on ChildWorkflowOptions builder directly`() {
+-    val builder = ChildWorkflowOptions.newBuilder().setTaskQueue("TestQueue")
+-    builder.setRetryOptions {
+-      setInitialInterval(Duration.ofMillis(50))
+-      setMaximumAttempts(3)
+-    }
+-
+-    val expected = ChildWorkflowOptions.newBuilder()
+-      .setTaskQueue("TestQueue")
+-      .setRetryOptions(
+-        RetryOptions.newBuilder()
+-          .setInitialInterval(Duration.ofMillis(50))
+-          .setMaximumAttempts(3)
+-          .build()
+-      )
+-      .build()
+-
+-    assertEquals(expected, builder.build())
+-  }
+-
+-  @Test
+-  fun `ChildWorkflowOptions copy() DSL should merge override options`() {
+-    val sourceOptions = ChildWorkflowOptions {
+-      setTaskQueue("TestQueue")
+-      setWorkflowRunTimeout(Duration.ofMinutes(5))
+-    }
+-
+-    val overriddenOptions = sourceOptions.copy {
+-      setTaskQueue("NewQueue")
+-    }
+-
+-    val expectedOptions = ChildWorkflowOptions {
+-      setTaskQueue("NewQueue")
+-      setWorkflowRunTimeout(Duration.ofMinutes(5))
+-    }
+-
+-    assertEquals(expectedOptions, overriddenOptions)
+-  }
+-}
+diff --git a/temporal-kotlin/src/test/kotlin/io/temporal/workflow/ContinueAsNewOptionsExtTest.kt b/temporal-kotlin/src/test/kotlin/io/temporal/workflow/ContinueAsNewOptionsExtTest.kt
+deleted file mode 100644
+index 0c5a213..0000000
+--- a/temporal-kotlin/src/test/kotlin/io/temporal/workflow/ContinueAsNewOptionsExtTest.kt
++++ /dev/null
+@@ -1,34 +0,0 @@
+-package io.temporal.workflow
+-
+-import org.junit.Assert.assertEquals
+-import org.junit.Test
+-import java.time.Duration
+-
+-class ContinueAsNewOptionsExtTest {
+-
+-  @Test
+-  fun `ContinueAsNewOptions DSL should set fields correctly`() {
+-    val options = ContinueAsNewOptions {
+-      setTaskQueue("TestQueue")
+-      setWorkflowRunTimeout(Duration.ofMinutes(10))
+-    }
+-
+-    assertEquals("TestQueue", options.taskQueue)
+-    assertEquals(Duration.ofMinutes(10), options.workflowRunTimeout)
+-  }
+-
+-  @Test
+-  fun `ContinueAsNewOptions copy() DSL should override specified fields and preserve others`() {
+-    val sourceOptions = ContinueAsNewOptions {
+-      setTaskQueue("TestQueue")
+-      setWorkflowRunTimeout(Duration.ofMinutes(10))
+-    }
+-
+-    val overriddenOptions = sourceOptions.copy {
+-      setTaskQueue("NewQueue")
+-    }
+-
+-    assertEquals("NewQueue", overriddenOptions.taskQueue)
+-    assertEquals(Duration.ofMinutes(10), overriddenOptions.workflowRunTimeout)
+-  }
+-}
+diff --git a/temporal-kotlin/src/test/kotlin/io/temporal/workflow/KotlinActivityStubExtTest.kt b/temporal-kotlin/src/test/kotlin/io/temporal/workflow/KotlinActivityStubExtTest.kt
+deleted file mode 100644
+index 4973abd..0000000
+--- a/temporal-kotlin/src/test/kotlin/io/temporal/workflow/KotlinActivityStubExtTest.kt
++++ /dev/null
+@@ -1,99 +0,0 @@
+-
+-package io.temporal.workflow
+-
+-import io.temporal.activity.ActivityInterface
+-import io.temporal.activity.ActivityOptions
+-import io.temporal.activity.setRetryOptions
+-import io.temporal.client.WorkflowClientOptions
+-import io.temporal.client.WorkflowOptions
+-import io.temporal.common.converter.DefaultDataConverter
+-import io.temporal.common.converter.JacksonJsonPayloadConverter
+-import io.temporal.common.converter.KotlinObjectMapperFactory
+-import io.temporal.testing.internal.SDKTestWorkflowRule
+-import org.junit.Rule
+-import org.junit.Test
+-import java.time.Duration
+-
+-class KotlinActivityStubExtTest {
+-
+-  @Rule
+-  @JvmField
+-  var testWorkflowRule: SDKTestWorkflowRule = SDKTestWorkflowRule.newBuilder()
+-    .setWorkflowTypes(
+-      SyncWorkflowImpl::class.java,
+-      AsyncWorkflowImpl::class.java
+-    )
+-    .setActivityImplementations(ActivityImpl())
+-    .setWorkflowClientOptions(
+-      WorkflowClientOptions.newBuilder()
+-        .setDataConverter(DefaultDataConverter(JacksonJsonPayloadConverter(KotlinObjectMapperFactory.new())))
+-        .build()
+-    )
+-    .build()
+-
+-  @WorkflowInterface
+-  interface SyncWorkflow {
+-    @WorkflowMethod
+-    fun execute()
+-  }
+-
+-  class SyncWorkflowImpl : SyncWorkflow {
+-
+-    override fun execute() {
+-      val activity = Workflow.newUntypedActivityStub(
+-        ActivityOptions {
+-          setStartToCloseTimeout(Duration.ofSeconds(5))
+-          setRetryOptions { setMaximumAttempts(1) }
+-        }
+-      )
+-
+-      activity.execute<Unit>("Run", "test-argument")
+-    }
+-  }
+-
+-  @WorkflowInterface
+-  interface AsyncWorkflow {
+-    @WorkflowMethod
+-    fun execute()
+-  }
+-
+-  class AsyncWorkflowImpl : AsyncWorkflow {
+-    override fun execute() {
+-      val activity = Workflow.newUntypedActivityStub(
+-        ActivityOptions {
+-          setStartToCloseTimeout(Duration.ofSeconds(5))
+-          setRetryOptions { setMaximumAttempts(1) }
+-        }
+-      )
+-
+-      val promise = activity.executeAsync<Unit>("Run", "test-argument")
+-      promise.get()
+-    }
+-  }
+-
+-  @ActivityInterface
+-  interface TestActivity {
+-    fun run(arg: String)
+-  }
+-
+-  class ActivityImpl : TestActivity {
+-    override fun run(arg: String) {
+-    }
+-  }
+-
+-  @Test
+-  fun `execute on untyped activity stub should spread varargs`() {
+-    val client = testWorkflowRule.workflowClient
+-    val options = WorkflowOptions.newBuilder().setTaskQueue(testWorkflowRule.taskQueue).build()
+-    val workflowStub = client.newWorkflowStub(SyncWorkflow::class.java, options)
+-    workflowStub.execute()
+-  }
+-
+-  @Test
+-  fun `executeAsync on untyped activity stub should spread varargs`() {
+-    val client = testWorkflowRule.workflowClient
+-    val options = WorkflowOptions.newBuilder().setTaskQueue(testWorkflowRule.taskQueue).build()
+-    val workflowStub = client.newWorkflowStub(AsyncWorkflow::class.java, options)
+-    workflowStub.execute()
+-  }
+-}
+diff --git a/temporal-kotlin/src/test/kotlin/io/temporal/workflow/KotlinAsyncChildWorkflowTest.kt b/temporal-kotlin/src/test/kotlin/io/temporal/workflow/KotlinAsyncChildWorkflowTest.kt
+index 3005fc6..8abae61 100644
+--- a/temporal-kotlin/src/test/kotlin/io/temporal/workflow/KotlinAsyncChildWorkflowTest.kt
++++ b/temporal-kotlin/src/test/kotlin/io/temporal/workflow/KotlinAsyncChildWorkflowTest.kt
+@@ -1,11 +1,7 @@
+ 
+ package io.temporal.workflow
+ 
+-import io.temporal.client.WorkflowClientOptions
+ import io.temporal.client.WorkflowOptions
+-import io.temporal.common.converter.DefaultDataConverter
+-import io.temporal.common.converter.JacksonJsonPayloadConverter
+-import io.temporal.common.converter.KotlinObjectMapperFactory
+ import io.temporal.internal.async.FunctionWrappingUtil
+ import io.temporal.internal.sync.AsyncInternal
+ import io.temporal.testing.internal.SDKTestWorkflowRule
+@@ -19,11 +15,6 @@ class KotlinAsyncChildWorkflowTest {
+   @JvmField
+   var testWorkflowRule: SDKTestWorkflowRule = SDKTestWorkflowRule.newBuilder()
+     .setWorkflowTypes(ParentWorkflowImpl::class.java, ChildWorkflowImpl::class.java)
+-    .setWorkflowClientOptions(
+-      WorkflowClientOptions.newBuilder()
+-        .setDataConverter(DefaultDataConverter(JacksonJsonPayloadConverter(KotlinObjectMapperFactory.new())))
+-        .build()
+-    )
+     .build()
+ 
+   @WorkflowInterface
+diff --git a/temporal-kotlin/src/test/kotlin/io/temporal/workflow/KotlinAsyncCompanionFunctionTest.kt b/temporal-kotlin/src/test/kotlin/io/temporal/workflow/KotlinAsyncCompanionFunctionTest.kt
+index 0d2b9bf..8c2dc2a 100644
+--- a/temporal-kotlin/src/test/kotlin/io/temporal/workflow/KotlinAsyncCompanionFunctionTest.kt
++++ b/temporal-kotlin/src/test/kotlin/io/temporal/workflow/KotlinAsyncCompanionFunctionTest.kt
+@@ -1,11 +1,7 @@
+ 
+ package io.temporal.workflow
+ 
+-import io.temporal.client.WorkflowClientOptions
+ import io.temporal.client.WorkflowOptions
+-import io.temporal.common.converter.DefaultDataConverter
+-import io.temporal.common.converter.JacksonJsonPayloadConverter
+-import io.temporal.common.converter.KotlinObjectMapperFactory
+ import io.temporal.internal.async.FunctionWrappingUtil
+ import io.temporal.internal.sync.AsyncInternal
+ import io.temporal.testing.internal.SDKTestWorkflowRule
+@@ -30,11 +26,6 @@ class KotlinAsyncCompanionFunctionTest {
+   @JvmField
+   var testWorkflowRule: SDKTestWorkflowRule = SDKTestWorkflowRule.newBuilder()
+     .setWorkflowTypes(CompanionFunctionReferenceWorkflowImpl::class.java)
+-    .setWorkflowClientOptions(
+-      WorkflowClientOptions.newBuilder()
+-        .setDataConverter(DefaultDataConverter(JacksonJsonPayloadConverter(KotlinObjectMapperFactory.new())))
+-        .build()
+-    )
+     .build()
+ 
+   @WorkflowInterface
+diff --git a/temporal-kotlin/src/test/kotlin/io/temporal/workflow/KotlinAsyncLambdaTest.kt b/temporal-kotlin/src/test/kotlin/io/temporal/workflow/KotlinAsyncLambdaTest.kt
+index f1f77c8..6a8778e 100644
+--- a/temporal-kotlin/src/test/kotlin/io/temporal/workflow/KotlinAsyncLambdaTest.kt
++++ b/temporal-kotlin/src/test/kotlin/io/temporal/workflow/KotlinAsyncLambdaTest.kt
+@@ -1,11 +1,7 @@
+ 
+ package io.temporal.workflow
+ 
+-import io.temporal.client.WorkflowClientOptions
+ import io.temporal.client.WorkflowOptions
+-import io.temporal.common.converter.DefaultDataConverter
+-import io.temporal.common.converter.JacksonJsonPayloadConverter
+-import io.temporal.common.converter.KotlinObjectMapperFactory
+ import io.temporal.internal.async.FunctionWrappingUtil
+ import io.temporal.internal.sync.AsyncInternal
+ import io.temporal.testing.internal.SDKTestWorkflowRule
+@@ -25,11 +21,6 @@ class KotlinAsyncLambdaTest {
+   @JvmField
+   var testWorkflowRule: SDKTestWorkflowRule = SDKTestWorkflowRule.newBuilder()
+     .setWorkflowTypes(LambdaWorkflowImpl::class.java)
+-    .setWorkflowClientOptions(
+-      WorkflowClientOptions.newBuilder()
+-        .setDataConverter(DefaultDataConverter(JacksonJsonPayloadConverter(KotlinObjectMapperFactory.new())))
+-        .build()
+-    )
+     .build()
+ 
+   @WorkflowInterface
+diff --git a/temporal-kotlin/src/test/kotlin/io/temporal/workflow/KotlinAsyncNexusTest.kt b/temporal-kotlin/src/test/kotlin/io/temporal/workflow/KotlinAsyncNexusTest.kt
+index ef9441e..aaf8cc6 100644
+--- a/temporal-kotlin/src/test/kotlin/io/temporal/workflow/KotlinAsyncNexusTest.kt
++++ b/temporal-kotlin/src/test/kotlin/io/temporal/workflow/KotlinAsyncNexusTest.kt
+@@ -9,11 +9,7 @@ import io.nexusrpc.handler.OperationImpl
+ import io.nexusrpc.handler.OperationStartDetails
+ import io.nexusrpc.handler.ServiceImpl
+ import io.nexusrpc.handler.SynchronousOperationFunction
+-import io.temporal.client.WorkflowClientOptions
+ import io.temporal.client.WorkflowOptions
+-import io.temporal.common.converter.DefaultDataConverter
+-import io.temporal.common.converter.JacksonJsonPayloadConverter
+-import io.temporal.common.converter.KotlinObjectMapperFactory
+ import io.temporal.internal.async.FunctionWrappingUtil
+ import io.temporal.internal.sync.AsyncInternal
+ import io.temporal.testing.internal.SDKTestWorkflowRule
+@@ -29,11 +25,6 @@ class KotlinAsyncNexusTest {
+   var testWorkflowRule: SDKTestWorkflowRule = SDKTestWorkflowRule.newBuilder()
+     .setWorkflowTypes(WorkflowImpl::class.java)
+     .setNexusServiceImplementation(TestNexusServiceImpl())
+-    .setWorkflowClientOptions(
+-      WorkflowClientOptions.newBuilder()
+-        .setDataConverter(DefaultDataConverter(JacksonJsonPayloadConverter(KotlinObjectMapperFactory.new())))
+-        .build()
+-    )
+     .build()
+ 
+   @Service
+@@ -63,13 +54,13 @@ class KotlinAsyncNexusTest {
+     override fun execute() {
+       val nexusService = Workflow.newNexusServiceStub(
+         TestNexusService::class.java,
+-        NexusServiceOptions {
+-          setOperationOptions(
+-            NexusOperationOptions {
+-              setScheduleToCloseTimeout(Duration.ofSeconds(10))
+-            }
++        NexusServiceOptions.newBuilder()
++          .setOperationOptions(
++            NexusOperationOptions.newBuilder()
++              .setScheduleToCloseTimeout(Duration.ofSeconds(10))
++              .build()
+           )
+-        }
++          .build()
+       )
+       assertTrue(
+         "This has to be true to make Async.function(nexusService::operation) work correctly as expected",
+diff --git a/temporal-kotlin/src/test/kotlin/io/temporal/workflow/KotlinAsyncPrimitiveArgumentChildWorkflowTest.kt b/temporal-kotlin/src/test/kotlin/io/temporal/workflow/KotlinAsyncPrimitiveArgumentChildWorkflowTest.kt
+new file mode 100644
+index 0000000..24f3672
+--- /dev/null
++++ b/temporal-kotlin/src/test/kotlin/io/temporal/workflow/KotlinAsyncPrimitiveArgumentChildWorkflowTest.kt
+@@ -0,0 +1,130 @@
++package io.temporal.workflow
++
++import io.temporal.client.WorkflowFailedException
++import io.temporal.client.WorkflowOptions
++import io.temporal.failure.ApplicationFailure
++import io.temporal.internal.common.kotlin.KotlinDetector
++import io.temporal.testing.internal.SDKTestWorkflowRule
++import io.temporal.worker.WorkflowImplementationOptions
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertTrue
++import org.junit.Before
++import org.junit.Rule
++import org.junit.Test
++import java.util.concurrent.atomic.AtomicBoolean
++
++/**
++ * `Async.function(child::run, true)` needs Kotlin to box the primitive `Boolean` argument, which makes it generate a
++ * static adapter instead of a plain callable reference. Recognizing that adapter requires
++ * [io.temporal.internal.async.KotlinMethodReferenceDisassemblyService]; without it the call throws.
++ */
++class KotlinAsyncPrimitiveArgumentChildWorkflowTest {
++
++  companion object {
++    private val staticAdapterDetected = AtomicBoolean(false)
++    private val promiseCompletedAfterAsyncReturned = AtomicBoolean(true)
++    private val promiseCompletedWhileChildRunning = AtomicBoolean(true)
++    private val childFinishedWhileParentHoldsPromise = AtomicBoolean(true)
++    private val childFinished = AtomicBoolean(false)
++  }
++
++  @Rule
++  @JvmField
++  var testWorkflowRule: SDKTestWorkflowRule = SDKTestWorkflowRule.newBuilder()
++    .setWorkflowTypes(
++      WorkflowImplementationOptions.newBuilder()
++        .setFailWorkflowExceptionTypes(IllegalStateException::class.java)
++        .build(),
++      ParentWorkflowImpl::class.java,
++      ChildWorkflowImpl::class.java
++    )
++    .build()
++
++  @Before
++  fun resetObservations() {
++    staticAdapterDetected.set(false)
++    promiseCompletedAfterAsyncReturned.set(true)
++    promiseCompletedWhileChildRunning.set(true)
++    childFinishedWhileParentHoldsPromise.set(true)
++    childFinished.set(false)
++  }
++
++  @WorkflowInterface
++  interface ChildWorkflow {
++    @WorkflowMethod
++    fun run(awaitRelease: Boolean): String
++
++    @SignalMethod
++    fun release()
++  }
++
++  class ChildWorkflowImpl : ChildWorkflow {
++    private var released = false
++
++    override fun run(awaitRelease: Boolean): String {
++      if (awaitRelease) {
++        Workflow.await { released }
++      }
++      childFinished.set(true)
++      return "child-done"
++    }
++
++    override fun release() {
++      released = true
++    }
++  }
++
++  @WorkflowInterface
++  interface ParentWorkflow {
++    @WorkflowMethod
++    fun execute(): String
++  }
++
++  class ParentWorkflowImpl : ParentWorkflow {
++    private fun <A, R> asFunc1(function: Functions.Func1<A, R>): Functions.Func1<A, R> = function
++
++    // Kotlin names the adapter after the enclosing function and the referenced method, and suffixes repeated
++    // references within one function ("execute$run$0"). KotlinDetector only recognizes the unsuffixed form, so the
++    // reference checked here lives in its own function, apart from the one passed to Async.function.
++    private fun isStaticAdapter(child: ChildWorkflow): Boolean =
++      KotlinDetector.isKotlinStaticAdapter(asFunc1(child::run))
++
++    override fun execute(): String {
++      val child = Workflow.newChildWorkflowStub(ChildWorkflow::class.java)
++      staticAdapterDetected.set(isStaticAdapter(child))
++
++      val promise = Async.function(child::run, true)
++      promiseCompletedAfterAsyncReturned.set(promise.isCompleted)
++
++      Workflow.getWorkflowExecution(child).get()
++      promiseCompletedWhileChildRunning.set(promise.isCompleted)
++      childFinishedWhileParentHoldsPromise.set(childFinished.get())
++
++      child.release()
++      return promise.get()
++    }
++  }
++
++  @Test
++  fun asyncFunctionWithPrimitiveArgumentStartsChildWithoutBlocking() {
++    val client = testWorkflowRule.workflowClient
++    val options = WorkflowOptions.newBuilder().setTaskQueue(testWorkflowRule.taskQueue).build()
++    val parent = client.newWorkflowStub(ParentWorkflow::class.java, options)
++
++    val result = try {
++      parent.execute()
++    } catch (e: WorkflowFailedException) {
++      throw AssertionError("Async.function(child::run, true) failed: ${(e.cause as? ApplicationFailure)?.originalMessage}", e)
++    }
++
++    assertEquals("child-done", result)
++    assertTrue(
++      "child::run with a primitive Boolean argument should compile to a Kotlin static adapter",
++      staticAdapterDetected.get()
++    )
++    assertEquals(false, promiseCompletedAfterAsyncReturned.get())
++    assertEquals(false, promiseCompletedWhileChildRunning.get())
++    assertEquals(false, childFinishedWhileParentHoldsPromise.get())
++    assertTrue(childFinished.get())
++  }
++}
+diff --git a/temporal-kotlin/src/test/kotlin/io/temporal/workflow/KotlinChildWorkflowStubExtTest.kt b/temporal-kotlin/src/test/kotlin/io/temporal/workflow/KotlinChildWorkflowStubExtTest.kt
+deleted file mode 100644
+index 3fc8971..0000000
+--- a/temporal-kotlin/src/test/kotlin/io/temporal/workflow/KotlinChildWorkflowStubExtTest.kt
++++ /dev/null
+@@ -1,84 +0,0 @@
+-
+-package io.temporal.workflow
+-
+-import io.temporal.client.WorkflowClientOptions
+-import io.temporal.client.WorkflowOptions
+-import io.temporal.common.converter.DefaultDataConverter
+-import io.temporal.common.converter.JacksonJsonPayloadConverter
+-import io.temporal.common.converter.KotlinObjectMapperFactory
+-import io.temporal.testing.internal.SDKTestWorkflowRule
+-import org.junit.Rule
+-import org.junit.Test
+-
+-class KotlinChildWorkflowStubExtTest {
+-
+-  @Rule
+-  @JvmField
+-  var testWorkflowRule: SDKTestWorkflowRule = SDKTestWorkflowRule.newBuilder()
+-    .setWorkflowTypes(
+-      ParentWorkflowImpl::class.java,
+-      AsyncParentWorkflowImpl::class.java,
+-      ChildWorkflowImpl::class.java
+-    )
+-    .setWorkflowClientOptions(
+-      WorkflowClientOptions.newBuilder()
+-        .setDataConverter(DefaultDataConverter(JacksonJsonPayloadConverter(KotlinObjectMapperFactory.new())))
+-        .build()
+-    )
+-    .build()
+-
+-  @WorkflowInterface
+-  interface ChildWorkflow {
+-    @WorkflowMethod
+-    fun execute(argument: String): Int
+-  }
+-
+-  class ChildWorkflowImpl : ChildWorkflow {
+-    override fun execute(argument: String): Int {
+-      return 0
+-    }
+-  }
+-
+-  @WorkflowInterface
+-  interface ParentWorkflow {
+-    @WorkflowMethod
+-    fun execute()
+-  }
+-
+-  class ParentWorkflowImpl : ParentWorkflow {
+-    override fun execute() {
+-      val childWorkflow = Workflow.newUntypedChildWorkflowStub("ChildWorkflow")
+-      childWorkflow.execute<Any>("test-argument")
+-    }
+-  }
+-
+-  @WorkflowInterface
+-  interface AsyncParentWorkflow {
+-    @WorkflowMethod
+-    fun execute()
+-  }
+-
+-  class AsyncParentWorkflowImpl : AsyncParentWorkflow {
+-    override fun execute() {
+-      val childWorkflow = Workflow.newUntypedChildWorkflowStub("ChildWorkflow")
+-      val promise = childWorkflow.executeAsync<Any>("test-argument")
+-      promise.get()
+-    }
+-  }
+-
+-  @Test
+-  fun `execute on untyped child workflow should spread varargs`() {
+-    val client = testWorkflowRule.workflowClient
+-    val options = WorkflowOptions.newBuilder().setTaskQueue(testWorkflowRule.taskQueue).build()
+-    val workflowStub = client.newWorkflowStub(ParentWorkflow::class.java, options)
+-    workflowStub.execute()
+-  }
+-
+-  @Test
+-  fun `executeAsync on untyped child workflow should spread varargs`() {
+-    val client = testWorkflowRule.workflowClient
+-    val options = WorkflowOptions.newBuilder().setTaskQueue(testWorkflowRule.taskQueue).build()
+-    val workflowStub = client.newWorkflowStub(AsyncParentWorkflow::class.java, options)
+-    workflowStub.execute()
+-  }
+-}
+diff --git a/temporal-kotlin/src/test/kotlin/io/temporal/workflow/KotlinTemporalOperationTest.kt b/temporal-kotlin/src/test/kotlin/io/temporal/workflow/KotlinTemporalOperationTest.kt
+index a009138..466e290 100644
+--- a/temporal-kotlin/src/test/kotlin/io/temporal/workflow/KotlinTemporalOperationTest.kt
++++ b/temporal-kotlin/src/test/kotlin/io/temporal/workflow/KotlinTemporalOperationTest.kt
+@@ -4,11 +4,7 @@ package io.temporal.workflow
+ import io.nexusrpc.Operation
+ import io.nexusrpc.Service
+ import io.nexusrpc.handler.ServiceImpl
+-import io.temporal.client.WorkflowClientOptions
+ import io.temporal.client.WorkflowOptions
+-import io.temporal.common.converter.DefaultDataConverter
+-import io.temporal.common.converter.JacksonJsonPayloadConverter
+-import io.temporal.common.converter.KotlinObjectMapperFactory
+ import io.temporal.nexus.TemporalNexusClient
+ import io.temporal.nexus.TemporalOperation
+ import io.temporal.nexus.TemporalOperationResult
+@@ -26,11 +22,6 @@ class KotlinTemporalOperationTest {
+   var testWorkflowRule: SDKTestWorkflowRule = SDKTestWorkflowRule.newBuilder()
+     .setWorkflowTypes(CallerWorkflowImpl::class.java)
+     .setNexusServiceImplementation(KotlinSugarServiceImpl())
+-    .setWorkflowClientOptions(
+-      WorkflowClientOptions.newBuilder()
+-        .setDataConverter(DefaultDataConverter(JacksonJsonPayloadConverter(KotlinObjectMapperFactory.new())))
+-        .build()
+-    )
+     .build()
+ 
+   @Service
+@@ -61,13 +52,13 @@ class KotlinTemporalOperationTest {
+     override fun execute(arg: String): String {
+       val stub = Workflow.newNexusServiceStub(
+         KotlinSugarService::class.java,
+-        NexusServiceOptions {
+-          setOperationOptions(
+-            NexusOperationOptions {
+-              setScheduleToCloseTimeout(Duration.ofSeconds(10))
+-            }
++        NexusServiceOptions.newBuilder()
++          .setOperationOptions(
++            NexusOperationOptions.newBuilder()
++              .setScheduleToCloseTimeout(Duration.ofSeconds(10))
++              .build()
+           )
+-        }
++          .build()
+       )
+       return stub.greet(arg)
+     }
+diff --git a/temporal-kotlin/src/test/kotlin/io/temporal/workflow/SagaExtTest.kt b/temporal-kotlin/src/test/kotlin/io/temporal/workflow/SagaExtTest.kt
+deleted file mode 100644
+index 5e80919..0000000
+--- a/temporal-kotlin/src/test/kotlin/io/temporal/workflow/SagaExtTest.kt
++++ /dev/null
+@@ -1,90 +0,0 @@
+-package io.temporal.workflow
+-
+-import io.temporal.activity.ActivityInterface
+-import io.temporal.activity.ActivityMethod
+-import io.temporal.activity.ActivityOptions
+-import io.temporal.client.WorkflowClientOptions
+-import io.temporal.client.WorkflowOptions
+-import io.temporal.common.converter.DefaultDataConverter
+-import io.temporal.common.converter.JacksonJsonPayloadConverter
+-import io.temporal.common.converter.KotlinObjectMapperFactory
+-import io.temporal.testing.internal.SDKTestWorkflowRule
+-import org.junit.Assert.assertEquals
+-import org.junit.Assert.assertTrue
+-import org.junit.Rule
+-import org.junit.Test
+-import java.time.Duration
+-import java.util.concurrent.CopyOnWriteArrayList
+-import java.util.concurrent.atomic.AtomicBoolean
+-
+-class SagaExtTest {
+-
+-  companion object {
+-    val compensated = AtomicBoolean(false)
+-    val compensationOrder = CopyOnWriteArrayList<Int>()
+-  }
+-
+-  @Rule
+-  @JvmField
+-  val testWorkflowRule: SDKTestWorkflowRule = SDKTestWorkflowRule.newBuilder()
+-    .setWorkflowTypes(SagaWorkflowImpl::class.java)
+-    .setActivityImplementations(CompensationActivityImpl())
+-    .setWorkflowClientOptions(
+-      WorkflowClientOptions.newBuilder()
+-        .setDataConverter(DefaultDataConverter(JacksonJsonPayloadConverter(KotlinObjectMapperFactory.new())))
+-        .build()
+-    )
+-    .build()
+-
+-  @ActivityInterface
+-  interface CompensationActivity {
+-    @ActivityMethod
+-    fun compensate(step: Int)
+-  }
+-
+-  class CompensationActivityImpl : CompensationActivity {
+-    override fun compensate(step: Int) {
+-      compensated.set(true)
+-      compensationOrder.add(step)
+-    }
+-  }
+-
+-  @WorkflowInterface
+-  interface SagaWorkflow {
+-    @WorkflowMethod
+-    fun execute()
+-  }
+-
+-  class SagaWorkflowImpl : SagaWorkflow {
+-    override fun execute() {
+-      val activity = Workflow.newActivityStub(
+-        CompensationActivity::class.java,
+-        ActivityOptions.newBuilder().setStartToCloseTimeout(Duration.ofSeconds(5)).build()
+-      )
+-      // setParallelCompensation(false) means compensations run in reverse-add order (LIFO)
+-      val saga = Saga { setParallelCompensation(false) }
+-      try {
+-        saga.addCompensation { activity.compensate(1) }
+-        saga.addCompensation { activity.compensate(2) }
+-        throw RuntimeException("simulated failure")
+-      } catch (e: Exception) {
+-        saga.compensate()
+-      }
+-    }
+-  }
+-
+-  @Test
+-  fun `Saga DSL extension should build Saga with options and run compensations`() {
+-    compensated.set(false)
+-    compensationOrder.clear()
+-    val client = testWorkflowRule.workflowClient
+-    val stub = client.newWorkflowStub(
+-      SagaWorkflow::class.java,
+-      WorkflowOptions { setTaskQueue(testWorkflowRule.taskQueue) }
+-    )
+-    stub.execute()
+-    assertTrue("compensation should have been called", compensated.get())
+-    // setParallelCompensation(false) runs compensations in reverse (LIFO) order
+-    assertEquals("compensations should run in reverse order", listOf(2, 1), compensationOrder.toList())
+-  }
+-}
+-- 
+2.50.1 (Apple Git-155)
+
